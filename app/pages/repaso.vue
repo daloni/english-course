@@ -91,6 +91,16 @@ async function start() {
 
 onMounted(start)
 
+/**
+ * A visit that opened with nothing due can see the queue fill later, at midnight or with
+ * progress from another tab. Starting from scratch brings in any clip, through the same
+ * download, error and "go on without them" states as a round started on mount.
+ */
+function startPending() {
+  deferred.value = false
+  return start()
+}
+
 /** Nothing is recorded for the clips: a dropped connection is not a wrong answer. */
 function continueWithoutClips() {
   deferred.value = true
@@ -203,6 +213,25 @@ useSeo({
                 @click="continueWithoutClips"
               />
             </div>
+          </template>
+
+          <!-- The queue is live while no round is running: what falls due later can be started. -->
+          <template v-else-if="session.length === 0 && pending.length > 0">
+            <h2 class="text-xl font-semibold">
+              Tienes {{ exercises(pending.length) }} para repasar
+            </h2>
+
+            <p class="mt-2 text-muted">
+              Puedes empezar una tanda con lo que te toca ahora, sin recargar la página.
+            </p>
+
+            <UButton
+              type="button"
+              label="Empezar el repaso"
+              icon="i-lucide-play"
+              class="mt-6"
+              @click="startPending"
+            />
           </template>
 
           <template v-else-if="session.length === 0">

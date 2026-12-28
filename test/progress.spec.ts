@@ -891,6 +891,35 @@ describe('the date changing under an open page', () => {
     expect(load()[id]).toEqual(dueOn3rd)
   })
 
+  it('offers to start a review when an empty /repaso gains an exercise at midnight', async () => {
+    save({ [id]: stored })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(new Date('2026-10-03T23:59:00'))
+
+    const page = await mountSuspended(Repaso)
+    await flushPromises()
+    onTestFinished(() => {
+      page.unmount()
+      vi.useRealTimers()
+      localStorage.removeItem(storageKey)
+    })
+
+    expect(page.text()).toContain('Hoy no toca repasar nada')
+    expect(page.text()).not.toContain('Empezar el repaso')
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    await flushPromises()
+
+    expect(page.text()).toContain('Tienes 1 ejercicio para repasar')
+    expect(page.text()).not.toContain('Hoy no toca repasar nada')
+
+    await page.findAll('button').find(button => button.text().includes('Empezar el repaso'))!.trigger('click')
+    await flushPromises()
+
+    expect(page.text()).toContain('Ejercicio 1 de 1')
+    expect(load()[id]).toEqual(stored)
+  })
+
   it('shares one visibility listener and one timer, and removes them with the last page', async () => {
     const add = vi.spyOn(document, 'addEventListener')
     const remove = vi.spyOn(document, 'removeEventListener')
@@ -1014,6 +1043,37 @@ describe('several tabs', () => {
     expect(page.text()).toContain(`1 de ${items().length} ejercicios practicados`)
     expect(page.text()).toContain('Repasar hoy (1) · tandas de 10')
     expect(page.text()).toContain(exercise.prompt)
+  })
+
+  it('offers to start a review on an empty /repaso when another tab misses an exercise', async () => {
+    const page = await mountSuspended(Repaso)
+    onTestFinished(() => page.unmount())
+    await flushPromises()
+
+    expect(page.text()).toContain('Hoy no toca repasar nada')
+
+    otherTabSaves({ [id]: review(undefined, id, false, today) })
+    await flushPromises()
+
+    expect(page.text()).toContain('Tienes 1 ejercicio para repasar')
+    expect(page.text()).not.toContain('Hoy no toca repasar nada')
+
+    await page.findAll('button').find(button => button.text().includes('Empezar el repaso'))!.trigger('click')
+    await flushPromises()
+
+    expect(page.text()).toContain('Ejercicio 1 de 1')
+    expect(page.text()).toContain(exercise.prompt)
+
+    // A running round keeps its exercises when the queue changes again underneath it.
+    const other = exercisesOf('present-simple')[1]!
+    const otherId = frasesItemId(other)
+
+    otherTabSaves({ [id]: review(undefined, id, false, today), [otherId]: review(undefined, otherId, false, today) })
+    await flushPromises()
+
+    expect(page.text()).toContain('Ejercicio 1 de 1')
+    expect(page.text()).toContain('Hoy te tocan 2 en total')
+    expect(page.text()).not.toContain('Empezar el repaso')
   })
 
   it('ignores what other keys of the storage do', async () => {
@@ -1785,6 +1845,33 @@ describe('practising', () => {
       await retry(page).trigger('click')
       await vi.waitFor(() => expect(page.text()).toContain('Ejercicio 1 de'))
 
+      expect(load()[id]!.misses).toBe(1)
+    })
+
+    it('downloads a clip that falls due on an empty /repaso when the round is started', async () => {
+      const page = await mountSuspended(Repaso)
+      onTestFinished(() => page.unmount())
+      await flushPromises()
+
+      expect(page.text()).toContain('Hoy no toca repasar nada')
+      expect(importer).not.toHaveBeenCalled()
+
+      save({ [id]: review(undefined, id, false, today) })
+      window.dispatchEvent(new StorageEvent('storage', { key: storageKey, newValue: localStorage.getItem(storageKey), storageArea: localStorage }))
+      await flushPromises()
+
+      const start = () => page.findAll('button').find(button => button.text().includes('Empezar el repaso'))!
+
+      await start().trigger('click')
+      await flushPromises()
+
+      // The first download fails: the usual error, not an empty round.
+      expect(page.text()).toContain('No se han podido cargar los clips')
+      expect(page.text()).not.toContain('Hoy no toca repasar nada')
+
+      await retry(page).trigger('click')
+      await vi.waitFor(() => expect(page.text()).toContain('Ejercicio 1 de 1'))
+      expect(importer).toHaveBeenCalledTimes(2)
       expect(load()[id]!.misses).toBe(1)
     })
 
