@@ -32,7 +32,10 @@ async function onImport(event: Event) {
   try {
     const result = await importFile(file)
 
-    importMessage.value = `Importados ${result.imported} intentos, ${result.added} nuevos`
+    // Set after the await, so it is not wiped by the reset that cancelled it.
+    importMessage.value = result.status === 'cancelled'
+      ? 'Importación cancelada: se ha borrado el progreso mientras se leía el fichero'
+      : `Importados ${result.imported} intentos, ${result.added} nuevos`
   } catch (failure) {
     error.value = failure instanceof Error ? failure.message : 'No se ha podido leer el fichero'
   }
@@ -47,6 +50,9 @@ function onReset() {
 
 function confirmReset(close: () => void) {
   reset()
+  // An earlier "Importados…" would describe progress that no longer exists.
+  importMessage.value = ''
+  error.value = ''
   close()
 }
 
