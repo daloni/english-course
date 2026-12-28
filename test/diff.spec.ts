@@ -149,3 +149,57 @@ describe('missingAuxiliaries', () => {
     expect(left('I am working from home this week.', 'I\'m working from home this week')).toEqual([])
   })
 })
+
+describe('contracted "\'s"', () => {
+  const reading = 'She is reading a magazine at the moment.'
+  const working = 'She has been working from home since January.'
+  const repeated = (sentence: string, spoken: string) => isRepeated(compare(sentence, spoken))
+
+  it('writes a pronoun + "\'s" in full when the next word tells the auxiliary', () => {
+    expect(words('She\'s reading a magazine at the moment.')).toEqual(['she', 'is', 'reading', 'a', 'magazine', 'at', 'the', 'moment'])
+    expect(words('She’s been working from home since January.')).toEqual(['she', 'has', 'been', 'working', 'from', 'home', 'since', 'january'])
+    expect(words('it\'s not raining')).toEqual(['it', 'is', 'not', 'raining'])
+    expect(words('he\'s never been there')).toEqual(['he', 'has', 'never', 'been', 'there'])
+  })
+
+  it.each([
+    [reading, 'she\'s reading a magazine at the moment'],
+    ['She\'s reading a magazine at the moment.', 'she is reading a magazine at the moment'],
+    [working, 'she\'s been working from home since January'],
+    ['She\'s been working from home since January.', 'she has been working from home since January']
+  ])('accepts "%s" repeated as "%s"', (sentence, spoken) => {
+    const diff = compare(sentence, spoken)
+
+    expect(diff.every(word => word.status === 'ok')).toBe(true)
+    expect(score(diff)).toBe(1)
+    expect(isRepeated(diff)).toBe(true)
+  })
+
+  it('still rejects an omitted auxiliary', () => {
+    const diff = compare(reading, 'she reading a magazine at the moment')
+
+    expect(missingAuxiliaries(diff)).toEqual(['is'])
+    expect(isRepeated(diff)).toBe(false)
+  })
+
+  it('still rejects the wrong auxiliary', () => {
+    expect(repeated(reading, 'she was reading a magazine at the moment')).toBe(false)
+    expect(repeated(working, 'she\'s working from home since January')).toBe(false)
+    expect(missingAuxiliaries(compare(working, 'she\'s working from home since January'))).toEqual(['has', 'been'])
+  })
+
+  it('still rejects a changed negation', () => {
+    const diff = compare(reading, 'she\'s not reading a magazine at the moment')
+
+    expect(negationChanged(diff)).toBe(true)
+    expect(isRepeated(diff)).toBe(false)
+  })
+
+  it('keeps a possessive or an unclear "\'s" as one word', () => {
+    expect(words('my sister\'s car is red')).toEqual(['my', 'sister\'s', 'car', 'is', 'red'])
+    expect(words('John\'s been working')).toEqual(['john\'s', 'been', 'working'])
+    expect(words('she\'s car')).toEqual(['she\'s', 'car'])
+    expect(words('she\'s')).toEqual(['she\'s'])
+    expect(words('he\'s just arrived')).toEqual(['he\'s', 'just', 'arrived'])
+  })
+})

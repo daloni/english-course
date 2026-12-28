@@ -314,6 +314,29 @@ describe('/speaking', () => {
     expect(load()[speakingItemId(current.tense, current.example)]).toMatchObject({ hits: 1, misses: 0 })
   })
 
+  it.each([
+    ['She is reading a magazine at the moment.', 'she\'s reading a magazine at the moment'],
+    ['She has been working from home since January.', 'she\'s been working from home since January']
+  ])('records "%s" as a hit with the auxiliary contracted in the transcript', async (sentence, transcript) => {
+    supportSpeech()
+    pin(sentence)
+
+    const page = await mountSuspended(SpeakingPage)
+    await flushPromises()
+
+    const current = sentenceOn(page)
+    expect(current.example.en).toBe(sentence)
+
+    await page.find('[aria-label="Repetir la frase al micrófono"]').trigger('click')
+    FakeRecognition.last!.say(transcript)
+    await flushPromises()
+
+    const feedback = page.find('[aria-live="polite"]').text()
+    expect(feedback).toContain('Frase completa, palabra por palabra.')
+    expect(feedback).toContain('Cuenta como acierto en esta ronda.')
+    expect(load()[speakingItemId(current.tense, current.example)]).toMatchObject({ hits: 1, misses: 0 })
+  })
+
   it('records a repetition that flips the negation as a miss', async () => {
     supportSpeech()
 
