@@ -9,6 +9,9 @@ const persistenceFailed = ref(false)
 // everything that depends on the date reads it from here and `syncDay` bumps it.
 const today = ref(day())
 let volatile: Progress | undefined
+// Bumped by every reset, local or seen from another tab. An import captures it before reading
+// its file and gives up if it changed: otherwise it would write the wiped attempts back.
+let resetGeneration = 0
 
 /** Latest durable progress plus anything this tab could not persist yet. */
 function currentProgress() {
@@ -41,6 +44,7 @@ function onStorage(event: StorageEvent) {
   // A `localStorage.clear()` arrives with a null key and takes the progress with it.
   if (event.key === storageKey || event.key === null) {
     if (event.newValue === null) {
+      resetGeneration++
       progress.value = {}
       volatile = undefined
       persistenceFailed.value = false
@@ -93,6 +97,11 @@ export interface Stats {
   /** Practised and due for review today. */
   due: number
 }
+
+/** What an import did: merged the file, or gave up because a reset came during the read. */
+export type ImportResult
+  = | { status: 'imported', imported: number, added: number }
+    | { status: 'cancelled' }
 
 export function useProgress() {
   const mounted = ref(false)
@@ -191,9 +200,19 @@ export function useProgress() {
     setTimeout(() => URL.revokeObjectURL(url))
   }
 
-  /** Imports an exported file. Throws if it is not one: the caller shows the error. */
-  async function importFile(file: File) {
+  /**
+   * Imports an exported file. Throws if it is not one: the caller shows the error. It is
+   * cancelled if the progress was reset while the file was being read, so a reset confirmed
+   * by the learner is never undone by an import they had started before.
+   */
+  async function importFile(file: File): Promise<ImportResult> {
+    const generation = resetGeneration
     const imported = parse(await file.text(), { rejectFuture: true })
+
+    if (generation !== resetGeneration) {
+      return { status: 'cancelled' }
+    }
+
     // Against what is stored, not against what this tab loaded: importing does not undo the
     // answers of another tab, and `merge` already keeps the most recent attempt of each id.
     const current = currentProgress()
@@ -201,6 +220,7 @@ export function useProgress() {
     persist(merge(current, imported))
 
     return {
+      status: 'imported',
       imported: Object.keys(imported).length,
       added: Object.keys(imported).filter(id => !Object.hasOwn(current, id)).length
     }
@@ -208,6 +228,7 @@ export function useProgress() {
 
   /** Empties the progress of this browser, tabs included: the storage event does the rest. */
   function reset() {
+    resetGeneration++
     progress.value = {}
     volatile = undefined
     persistenceFailed.value = false

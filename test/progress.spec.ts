@@ -373,7 +373,7 @@ describe('speaking examples whose form was relabelled', () => {
     const session = await progressSession()
 
     await expect(session.importFile(new File([serialize({ [legacy]: exported })], 'progress.json')))
-      .resolves.toEqual({ imported: 1, added: 0 })
+      .resolves.toEqual({ status: 'imported', imported: 1, added: 0 })
     expect(load()).toEqual({ [current]: { ...exported, id: current } })
   })
 })
@@ -540,7 +540,7 @@ describe('future-dated stored progress', () => {
     const valid = review(undefined, 'y', true, today)
 
     await expect(session.importFile(new File([serialize({ x: future, y: valid })], 'progress.json')))
-      .resolves.toEqual({ imported: 1, added: 1 })
+      .resolves.toEqual({ status: 'imported', imported: 1, added: 1 })
 
     expect(load()).toEqual({ y: valid })
   })
@@ -646,6 +646,175 @@ describe('volatile progress', () => {
     session.record('y', true)
 
     expect(Object.keys(load())).toEqual(['y'])
+  })
+})
+
+describe('an import overlapping a reset', () => {
+  const attempt = review(undefined, 'x', false, today)
+
+  beforeEach(async () => {
+    localStorage.removeItem(storageKey)
+
+    // The composable is a session singleton, so also clear memory left by the preceding test.
+    const session = await progressSession()
+
+    session.reset()
+  })
+
+  /** An exported file whose read only finishes when the test says so. */
+  function deferredFile(progress: Progress) {
+    const content = serialize(progress)
+    const file = new File([content], 'progress.json', { type: 'application/json' })
+    let finishRead!: () => void
+    const read = new Promise<void>((resolve) => {
+      finishRead = resolve
+    })
+
+    Object.defineProperty(file, 'text', { value: () => read.then(() => content) })
+
+    return { file, finishRead }
+  }
+
+  /** Another tab wipes the progress, as `removeItem` (its key) or `clear()` (a null key). */
+  function otherTabResets(key: string | null) {
+    if (key === null) {
+      localStorage.clear()
+    } else {
+      localStorage.removeItem(key)
+    }
+
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: null, storageArea: localStorage }))
+  }
+
+  it('cancels an import that was being read when the learner reset', async () => {
+    const session = await progressSession()
+    const { file, finishRead } = deferredFile({ x: attempt })
+    const result = session.importFile(file)
+
+    session.reset()
+    finishRead()
+
+    await expect(result).resolves.toEqual({ status: 'cancelled' })
+    expect(localStorage.getItem(storageKey)).toBeNull()
+    expect(load()).toEqual({})
+    expect(session.attemptOf('x')).toBeUndefined()
+    expect(session.attempts.value).toEqual([])
+  })
+
+  it.each([storageKey, null])('cancels an import that was being read when another tab reset (key %s)', async (key) => {
+    save({ y: review(undefined, 'y', true, today) })
+
+    const session = await progressSession()
+    const { file, finishRead } = deferredFile({ x: attempt })
+    const result = session.importFile(file)
+
+    otherTabResets(key)
+    finishRead()
+
+    await expect(result).resolves.toEqual({ status: 'cancelled' })
+    expect(localStorage.getItem(storageKey)).toBeNull()
+    expect(session.attempts.value).toEqual([])
+  })
+
+  it('imports a file selected after the reset', async () => {
+    const session = await progressSession()
+    const stale = deferredFile({ x: attempt })
+    const cancelled = session.importFile(stale.file)
+
+    session.reset()
+    stale.finishRead()
+    await expect(cancelled).resolves.toEqual({ status: 'cancelled' })
+
+    const fresh = deferredFile({ x: attempt })
+    const result = session.importFile(fresh.file)
+
+    fresh.finishRead()
+
+    await expect(result).resolves.toEqual({ status: 'imported', imported: 1, added: 1 })
+    expect(load()).toEqual({ x: attempt })
+    expect(session.attemptOf('x')).toEqual(attempt)
+  })
+
+  it('merges with what another tab saved while the file was being read', async () => {
+    const session = await progressSession()
+    const { file, finishRead } = deferredFile({ x: attempt })
+    const result = session.importFile(file)
+    const elsewhere = review(undefined, 'y', true, today)
+
+    save({ y: elsewhere })
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey, newValue: serialize({ y: elsewhere }), storageArea: localStorage }))
+    finishRead()
+
+    await expect(result).resolves.toEqual({ status: 'imported', imported: 1, added: 1 })
+    expect(load()).toEqual({ x: attempt, y: elsewhere })
+  })
+
+  it('still rejects an invalid file read across a reset', async () => {
+    const session = await progressSession()
+    const { file, finishRead } = deferredFile({ x: { ...attempt, hits: -1 } })
+    const result = session.importFile(file)
+
+    session.reset()
+    finishRead()
+
+    await expect(result).rejects.toThrow('El fichero no tiene ningún intento válido')
+    expect(load()).toEqual({})
+  })
+
+  async function openProgress() {
+    // Something to reset, or the button stays disabled.
+    save({ x: attempt })
+
+    const page = await mountSuspended(Progreso)
+    onTestFinished(() => page.unmount())
+    await flushPromises()
+
+    return page
+  }
+
+  async function selectFile(page: VueWrapper, file: File) {
+    const input = page.find<HTMLInputElement>('input[type="file"]')
+
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+    await input.trigger('change')
+  }
+
+  async function confirmReset(page: VueWrapper) {
+    await page.findAll('button').find(button => button.text().trim() === 'Reiniciar')!.trigger('click')
+    await flushPromises()
+    await page.findAll('button').find(button => button.text().trim() === 'Sí, reiniciar')!.trigger('click')
+    await flushPromises()
+  }
+
+  it('clears the import message on /progreso when the learner resets', async () => {
+    const page = await openProgress()
+
+    await selectFile(page, new File([serialize({ y: review(undefined, 'y', true, today) })], 'progress.json', { type: 'application/json' }))
+    await flushPromises()
+    expect(page.text()).toContain('Importados 1 intentos, 1 nuevos')
+
+    await confirmReset(page)
+
+    expect(load()).toEqual({})
+    expect(page.find('#importar-progreso-message').exists()).toBe(false)
+    expect(page.text()).not.toContain('Importados')
+  })
+
+  it('reports on /progreso an import cancelled by the reset instead of its success', async () => {
+    const page = await openProgress()
+    const { file, finishRead } = deferredFile({ y: review(undefined, 'y', true, today) })
+
+    await selectFile(page, file)
+    await confirmReset(page)
+    finishRead()
+    await flushPromises()
+
+    expect(page.find('#importar-progreso-message').text())
+      .toBe('Importación cancelada: se ha borrado el progreso mientras se leía el fichero')
+    expect(page.text()).not.toContain('Importados')
+    expect(page.text()).toContain(`0 de ${items().length} ejercicios practicados`)
+    expect(page.find<HTMLInputElement>('input[type="file"]').element.value).toBe('')
+    expect(load()).toEqual({})
   })
 })
 
