@@ -243,6 +243,10 @@ does not carry them.
 The queue of `/repaso` is frozen when the session starts, so it does not shrink as you answer;
 when it ends, **Otra ronda** snapshots it again and starts another one with what was missed,
 without reloading the page. If nothing is left pending, the button does not show.
+While no round is running the queue stays live: if `/repaso` opened with nothing due and an
+exercise falls due later (at midnight, or answered in another tab), the empty message gives way to
+**Empezar el repaso**, which starts a round the same way as opening the page, clip download,
+retry and **Seguir sin los clips** included.
 
 In `/reading` the correction records one attempt per question the first time the reading is
 corrected in that visit: trying it again does not count twice. A blank question counts as a miss
