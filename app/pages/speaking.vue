@@ -249,7 +249,7 @@ useSeo({
                   :label="speaking ? 'Sonando…' : 'Escuchar'"
                   icon="i-lucide-volume-2"
                   :loading="speaking"
-                  :disabled="!canSpeak"
+                  :disabled="!canSpeak || listening"
                   aria-label="Escuchar la frase en inglés"
                   @click="speak(sentence.en)"
                 />
@@ -259,7 +259,7 @@ useSeo({
                   :icon="listening ? 'i-lucide-square' : 'i-lucide-mic'"
                   :color="listening ? 'error' : 'primary'"
                   variant="subtle"
-                  :disabled="!canListen"
+                  :disabled="!canListen || (speaking && !listening)"
                   aria-describedby="speaking-privacy-notice"
                   :aria-pressed="listening"
                   aria-label="Repetir la frase al micrófono"

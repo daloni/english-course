@@ -75,6 +75,15 @@ const fakeSynthesis = {
   }
 }
 
+/** The utterance that is sounding reaches its end (or fails), as the browser would dispatch it. */
+async function finishSpeaking(event: 'onend' | 'onerror' = 'onend') {
+  const utterance = fakeSynthesis.spoken.shift()
+
+  expect(utterance, 'nothing is sounding').toBeDefined()
+  utterance![event]?.()
+  await flushPromises()
+}
+
 function supportSpeech() {
   FakeRecognition.last = null
   fakeSynthesis.spoken = []
@@ -582,6 +591,7 @@ describe('/speaking', () => {
 
     await page.find('[aria-label="Escuchar la frase en inglés"]').trigger('click')
     expect(load()).toEqual({})
+    await finishSpeaking()
 
     const mic = page.find('[aria-label="Repetir la frase al micrófono"]')
     await mic.trigger('click')
@@ -593,5 +603,164 @@ describe('/speaking', () => {
     FakeRecognition.last!.onerror?.({ error: 'not-allowed' })
     await flushPromises()
     expect(load()).toEqual({})
+  })
+
+  describe('playback and microphone never overlap', () => {
+    const controls = (page: VueWrapper) => ({
+      play: page.find('[aria-label="Escuchar la frase en inglés"]'),
+      mic: page.find('[aria-label="Repetir la frase al micrófono"]'),
+      next: page.findAll('button').find(button => button.text().includes('Otra frase'))!
+    })
+
+    async function mountSupported() {
+      supportSpeech()
+
+      const page = await mountSuspended(SpeakingPage)
+      await flushPromises()
+
+      return page
+    }
+
+    /** Plays the example and then, without waiting for the page to re-render, presses the mic. */
+    async function playThenMic(page: VueWrapper) {
+      const { play, mic } = controls(page)
+
+      play.element.dispatchEvent(new MouseEvent('click'))
+      mic.element.dispatchEvent(new MouseEvent('click'))
+      await flushPromises()
+
+      expect(fakeSynthesis.spoken).toHaveLength(1)
+      expect(FakeRecognition.last).toBeNull()
+      expect(controls(page).mic.attributes('disabled')).toBeDefined()
+
+      await controls(page).mic.trigger('click')
+      expect(FakeRecognition.last).toBeNull()
+      expect(load()).toEqual({})
+    }
+
+    /** Starts the mic and then, without waiting for the page to re-render, presses play. */
+    async function micThenPlay(page: VueWrapper) {
+      const { play, mic } = controls(page)
+
+      mic.element.dispatchEvent(new MouseEvent('click'))
+      play.element.dispatchEvent(new MouseEvent('click'))
+      await flushPromises()
+
+      const recognition = FakeRecognition.last!
+
+      expect(recognition.running).toBe(true)
+      expect(fakeSynthesis.spoken).toHaveLength(0)
+      expect(page.text()).not.toContain('Sonando…')
+      expect(controls(page).play.attributes('disabled')).toBeDefined()
+      expect(controls(page).mic.attributes('disabled')).toBeUndefined()
+
+      await controls(page).play.trigger('click')
+      expect(fakeSynthesis.spoken).toHaveLength(0)
+
+      return recognition
+    }
+
+    it('keeps the microphone idle while the example plays, until it ends', async () => {
+      const page = await mountSupported()
+
+      await playThenMic(page)
+      await finishSpeaking()
+
+      expect(controls(page).mic.attributes('disabled')).toBeUndefined()
+      await controls(page).mic.trigger('click')
+      expect(FakeRecognition.last!.running).toBe(true)
+    })
+
+    it('frees the microphone when playback fails', async () => {
+      const page = await mountSupported()
+
+      await playThenMic(page)
+      await finishSpeaking('onerror')
+
+      expect(controls(page).mic.attributes('disabled')).toBeUndefined()
+    })
+
+    it('frees the microphone when the sentence changes during playback', async () => {
+      const page = await mountSupported()
+
+      await playThenMic(page)
+      await controls(page).next.trigger('click')
+      await flushPromises()
+
+      expect(controls(page).mic.attributes('disabled')).toBeUndefined()
+      await controls(page).mic.trigger('click')
+      expect(FakeRecognition.last!.running).toBe(true)
+    })
+
+    it('keeps playback idle while recording and lets the mic be stopped', async () => {
+      const page = await mountSupported()
+      const recognition = await micThenPlay(page)
+      const stop = vi.spyOn(recognition, 'stop')
+
+      await controls(page).mic.trigger('click')
+      expect(stop).toHaveBeenCalledOnce()
+      await flushPromises()
+
+      expect(recognition.running).toBe(false)
+      expect(controls(page).play.attributes('disabled')).toBeUndefined()
+      await controls(page).play.trigger('click')
+      expect(fakeSynthesis.spoken).toHaveLength(1)
+    })
+
+    it('frees playback after a recognition error', async () => {
+      const page = await mountSupported()
+      const recognition = await micThenPlay(page)
+
+      recognition.onerror?.({ error: 'no-speech' })
+      recognition.onend?.()
+      await flushPromises()
+
+      expect(controls(page).play.attributes('disabled')).toBeUndefined()
+      expect(load()).toEqual({})
+    })
+
+    it('frees playback when the sentence changes during recording', async () => {
+      const page = await mountSupported()
+      const recognition = await micThenPlay(page)
+
+      await controls(page).next.trigger('click')
+      await flushPromises()
+
+      expect(recognition.running).toBe(false)
+      expect(controls(page).play.attributes('disabled')).toBeUndefined()
+      await controls(page).play.trigger('click')
+      expect(fakeSynthesis.spoken).toHaveLength(1)
+    })
+
+    it('grades the next real repetition after a blocked attempt', async () => {
+      const page = await mountSupported()
+
+      await playThenMic(page)
+      await finishSpeaking()
+
+      const current = sentenceOn(page)
+
+      await controls(page).mic.trigger('click')
+      FakeRecognition.last!.say(current.example.en)
+      FakeRecognition.last!.onend?.()
+      await flushPromises()
+
+      expect(load()[speakingItemId(current.tense, current.example)]).toMatchObject({ hits: 1, misses: 0 })
+      expect(controls(page).play.attributes('disabled')).toBeUndefined()
+    })
+
+    it('still plays the example in listen-only browsers', async () => {
+      FakeRecognition.last = null
+      fakeSynthesis.spoken = []
+      Object.assign(globalThis, { speechSynthesis: fakeSynthesis, SpeechSynthesisUtterance: FakeUtterance })
+
+      const page = await mountSuspended(SpeakingPage)
+      await flushPromises()
+
+      expect(page.text()).toContain('Este navegador no reconoce la voz')
+      await controls(page).play.trigger('click')
+      expect(fakeSynthesis.spoken).toHaveLength(1)
+      expect(controls(page).mic.attributes('disabled')).toBeDefined()
+    })
   })
 })

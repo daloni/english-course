@@ -175,7 +175,9 @@ marked with `lang="en"` so the screen reader does not read them in Spanish.
 with `SpeechRecognition`: although the course does not receive or store the voice, the browser or
 its provider may process it remotely, outside the device. The exact behaviour depends on the
 browser; recognition today only exists in Chrome and Edge and asks for microphone permission. On
-Firefox or Safari the page says so and still lets you listen to the sentences.
+Firefox or Safari the page says so and still lets you listen to the sentences. Playback and the
+microphone never run at the same time, so the model audio from the speakers does not get into the
+repetition.
 
 ## Clips
 
