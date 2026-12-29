@@ -25,6 +25,7 @@ import {
   parse,
   pickRound,
   readingItemId,
+  replayAnswer,
   review,
   save,
   serialize,
@@ -95,6 +96,30 @@ describe('review', () => {
 
     expect(isDue(attempt, addDays(today, 1))).toBe(false)
     expect(isDue(attempt, addDays(today, 2))).toBe(true)
+  })
+})
+
+describe('replayAnswer', () => {
+  const stored = review(review(undefined, 'x', true, today), 'x', true, addDays(today, 2))
+
+  it('reviews a first answer like `review`', () => {
+    expect(replayAnswer(undefined, 'x', false, today)).toEqual(review(undefined, 'x', false, today))
+  })
+
+  it('reviews on the answer date when it is not older than the stored attempt', () => {
+    expect(replayAnswer(stored, 'x', true, addDays(today, 9))).toEqual(review(stored, 'x', true, addDays(today, 9)))
+    expect(replayAnswer(stored, 'x', false, stored.last)).toEqual(review(stored, 'x', false, stored.last))
+  })
+
+  it('keeps the latest practice date and a valid due date for an older answer', () => {
+    const hit = replayAnswer(stored, 'x', true, today)
+    const miss = replayAnswer(stored, 'x', false, today)
+
+    expect(stored).toMatchObject({ box: 3, hits: 2, misses: 0 })
+    // A hit counts without promoting again the day the attempt was last practised.
+    expect(hit).toEqual({ id: 'x', box: 3, hits: 3, misses: 0, last: stored.last, due: addDays(stored.last, 7) })
+    expect(miss).toEqual({ id: 'x', box: 1, hits: 2, misses: 1, last: stored.last, due: stored.last })
+    expect(parse(serialize({ x: hit, y: { ...miss, id: 'y' } }))).toEqual({ x: hit, y: { ...miss, id: 'y' } })
   })
 })
 
@@ -240,6 +265,18 @@ describe('parse', () => {
     })
 
     expect(Object.keys(parse(json))).toEqual(['x'])
+  })
+
+  it('reads the answers an attempt already includes and drops a malformed list', () => {
+    const attempt = review(undefined, 'x', true, '2026-01-10')
+    const read = parse(serialize({
+      x: { ...attempt, includes: ['a'] },
+      y: { ...attempt, id: 'y', includes: [''] },
+      z: { ...attempt, id: 'z', includes: 'a' as unknown as string[] }
+    }))
+
+    expect(read).toEqual({ x: { ...attempt, includes: ['a'] } })
+    expect(review(read.x, 'x', false, '2026-01-11').includes).toEqual(['a'])
   })
 
   it('keeps a leap day, which does exist', () => {
@@ -646,6 +683,288 @@ describe('volatile progress', () => {
     session.record('y', true)
 
     expect(Object.keys(load())).toEqual(['y'])
+  })
+
+  /** What another tab writing progress looks like from this one: the storage and its event. */
+  function otherTabSaves(progress: Progress) {
+    save(progress)
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey, newValue: serialize(progress), storageArea: localStorage }))
+  }
+
+  /** The storage event of the last write, delivered again (browsers do not promise only one). */
+  function storageEventAgain() {
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey, newValue: localStorage.getItem(storageKey), storageArea: localStorage }))
+  }
+
+  // The bug: recovery merged the unsaved snapshot by attempt, and on the same day with as many
+  // answers on each side the stored attempt won, so the miss vanished and the warning cleared.
+  it('keeps the answers of both tabs to the same exercise when storage recovers', async () => {
+    const on = day()
+    const shared = review(undefined, 'x', true, on)
+
+    save({ x: shared })
+
+    const session = await progressSession()
+    const setItem = refuseToStore()
+
+    session.record('x', false)
+    expect(session.persistenceFailed.value).toBe(true)
+    setItem.mockRestore()
+
+    otherTabSaves({ x: review(shared, 'x', true, on) })
+    expect(session.attemptOf('x')).toMatchObject({ hits: 2, misses: 1 })
+
+    session.record('y', true)
+
+    expect(load().x).toMatchObject({ hits: 2, misses: 1 })
+    expect(session.attemptOf('x')).toEqual(load().x)
+    expect(session.persistenceFailed.value).toBe(false)
+    expect(parse(localStorage.getItem(storageKey)!)).toEqual(load())
+  })
+
+  it('counts every answer once across repeated failed writes and storage events', async () => {
+    const on = day()
+    const exercise = itemById(frasesItemId(exercisesOf('present-simple')[0]!))!
+    const id = exercise.id
+    const shared = review(undefined, id, true, on)
+
+    save({ [id]: shared })
+
+    const session = await progressSession()
+    let setItem = refuseToStore()
+
+    session.record(id, false)
+    session.record(id, true)
+    session.record(id, false)
+    setItem.mockRestore()
+
+    otherTabSaves({ [id]: review(shared, id, true, on) })
+    storageEventAgain()
+    storageEventAgain()
+
+    const expected = { hits: 3, misses: 2 }
+
+    expect(session.attemptOf(id)).toMatchObject(expected)
+    expect(session.statsOf([exercise])).toMatchObject({ practiced: 1, ...expected })
+
+    // A retry that fails again keeps the queue as it was, without counting it twice.
+    setItem = refuseToStore()
+    session.record('y', true)
+    setItem.mockRestore()
+    storageEventAgain()
+
+    expect(session.attemptOf(id)).toMatchObject(expected)
+    expect(load()[id]).toMatchObject({ hits: 2, misses: 0 })
+    expect(session.persistenceFailed.value).toBe(true)
+
+    session.record('z', false)
+
+    expect(load()[id]).toMatchObject(expected)
+    expect(load().y).toMatchObject({ hits: 1, misses: 0 })
+    expect(load().z).toMatchObject({ hits: 0, misses: 1 })
+    expect(session.persistenceFailed.value).toBe(false)
+
+    // Once saved, the answers are in storage and nothing is left to replay on top of it.
+    storageEventAgain()
+    session.record('w', true)
+
+    expect(session.attemptOf(id)).toMatchObject(expected)
+    expect(session.statsOf([exercise])).toMatchObject(expected)
+    expect(load()[id]).toMatchObject(expected)
+  })
+
+  it('keeps the latest practice date when an unsaved answer is older than the stored one', async () => {
+    const session = await progressSession()
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => vi.useRealTimers())
+    vi.setSystemTime(new Date(`${today}T12:00:00`))
+
+    const shared = review(undefined, 'x', true, addDays(today, -1))
+
+    save({ x: shared })
+    session.record('x', true)
+
+    const setItem = refuseToStore()
+
+    vi.setSystemTime(new Date(`${addDays(today, 1)}T12:00:00`))
+    session.record('x', false)
+    setItem.mockRestore()
+
+    // Another tab practised it two days later, before this one could save its miss.
+    const later = addDays(today, 3)
+
+    vi.setSystemTime(new Date(`${later}T12:00:00`))
+    otherTabSaves({ x: review(load().x, 'x', true, later) })
+    session.record('y', true)
+
+    const attempt = load().x!
+
+    expect(attempt).toEqual({ id: 'x', box: 1, hits: 3, misses: 1, last: later, due: later })
+    expect(session.attemptOf('x')).toEqual(attempt)
+    expect(parse(localStorage.getItem(storageKey)!, { rejectFuture: true }).x).toEqual(attempt)
+    expect(session.persistenceFailed.value).toBe(false)
+  })
+
+  it.each(['this tab', 'another tab'])('drops the answers queued before a reset from %s', async (where) => {
+    save({ x: review(undefined, 'x', true, day()) })
+
+    const session = await progressSession()
+    const setItem = refuseToStore()
+
+    session.record('x', false)
+    session.record('y', false)
+    setItem.mockRestore()
+
+    if (where === 'this tab') {
+      session.reset()
+    } else {
+      // As a `localStorage.clear()` arrives, without wiping the keys other tests rely on.
+      localStorage.removeItem(storageKey)
+      window.dispatchEvent(new StorageEvent('storage', { key: null, newValue: null, storageArea: localStorage }))
+    }
+
+    expect(session.persistenceFailed.value).toBe(false)
+    otherTabSaves({ z: review(undefined, 'z', true, day()) })
+    session.record('x', true)
+
+    expect(load()).toEqual({ x: review(undefined, 'x', true, day()), z: review(undefined, 'z', true, day()) })
+    expect(session.attemptOf('y')).toBeUndefined()
+  })
+
+  /** What `exportFile` downloads, read back as text. */
+  async function exported(session: Awaited<ReturnType<typeof progressSession>>) {
+    let blob!: Blob
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation((file) => {
+      blob = file as Blob
+      return 'blob:progress'
+    })
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+
+    onTestFinished(() => {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+      click.mockRestore()
+    })
+    session.exportFile()
+
+    return blob.text()
+  }
+
+  // A backup taken while saving failed already counts the queued answers: once another tab
+  // restores and saves it, this tab must not replay them on top when its storage event comes.
+  it('counts once the unsaved answers of a backup restored in another tab', async () => {
+    const on = day()
+    const shared = review(undefined, 'x', true, on)
+
+    save({ x: shared })
+
+    const session = await progressSession()
+    const setItem = refuseToStore()
+
+    session.record('x', false)
+    setItem.mockRestore()
+
+    const backup = await exported(session)
+
+    expect(parse(backup).x).toMatchObject({ hits: 1, misses: 1, includes: [expect.any(String)] })
+
+    // The other tab imports it: its own import merges the file with what is stored.
+    otherTabSaves(merge(load(), parse(backup, { rejectFuture: true })))
+    storageEventAgain()
+
+    expect(session.attemptOf('x')).toMatchObject({ hits: 1, misses: 1 })
+
+    session.record('y', true)
+
+    expect(load().x).toEqual(review(shared, 'x', false, on))
+    expect(session.attemptOf('x')).toEqual(load().x)
+    expect(session.persistenceFailed.value).toBe(false)
+
+    // Restoring the same backup again keeps a single copy of its answers.
+    await session.importFile(new File([backup], 'progress.json'))
+    storageEventAgain()
+
+    expect(load().x).toMatchObject({ hits: 1, misses: 1 })
+    expect(session.attemptOf('x')).toMatchObject({ hits: 1, misses: 1 })
+  })
+
+  it('still replays an unsaved answer when the restored backup lost the merge', async () => {
+    const on = day()
+    const shared = review(undefined, 'x', true, on)
+
+    save({ x: shared })
+
+    const session = await progressSession()
+    const setItem = refuseToStore()
+
+    session.record('x', false)
+    setItem.mockRestore()
+
+    const backup = await exported(session)
+    // The other tab answered twice more before restoring it, so its attempt wins the merge.
+    const elsewhere = review(review(shared, 'x', true, on), 'x', true, on)
+
+    save({ x: elsewhere })
+    otherTabSaves(merge(load(), parse(backup)))
+    session.record('y', true)
+
+    expect(load().x).toMatchObject({ hits: 3, misses: 1 })
+    expect(load().x!.includes).toBeUndefined()
+  })
+
+  // The unsaved import replaced the attempt that counted the miss, so the backup does not hold
+  // it: it must not list its key either, or this tab would skip the miss once it is restored.
+  it('replays an unsaved answer that an unsaved import replaced before the backup', async () => {
+    const on = day()
+    const shared = review(undefined, 'x', true, on)
+    const imported = review(review(shared, 'x', true, on), 'x', true, on)
+
+    save({ x: shared })
+
+    const session = await progressSession()
+    const setItem = refuseToStore()
+
+    session.record('x', false)
+    await session.importFile(new File([serialize({ x: imported })], 'progress.json'))
+    setItem.mockRestore()
+
+    const backup = await exported(session)
+
+    expect(parse(backup).x).toEqual(imported)
+
+    otherTabSaves(merge(load(), parse(backup, { rejectFuture: true })))
+    storageEventAgain()
+    session.record('y', true)
+
+    expect(load().x).toEqual(review(imported, 'x', false, on))
+    expect(session.attemptOf('x')).toEqual(load().x)
+    expect(session.persistenceFailed.value).toBe(false)
+  })
+
+  it('does not add up an import that could not be stored and was imported again', async () => {
+    const imported = review(review(undefined, 'x', true, day()), 'x', false, day())
+    const file = () => new File([serialize({ x: imported })], 'progress.json')
+    const session = await progressSession()
+    const setItem = refuseToStore()
+
+    await session.importFile(file())
+    await session.importFile(file())
+    setItem.mockRestore()
+
+    const elsewhere = review(undefined, 'w', true, day())
+
+    otherTabSaves({ w: elsewhere })
+    storageEventAgain()
+    expect(session.attemptOf('x')).toEqual(imported)
+    session.record('y', true)
+
+    expect(load()).toEqual({ w: elsewhere, x: imported, y: session.attemptOf('y')! })
+    expect(session.persistenceFailed.value).toBe(false)
+
+    await expect(session.importFile(file())).resolves.toEqual({ status: 'imported', imported: 1, added: 0 })
+    expect(load().x).toEqual(imported)
   })
 })
 

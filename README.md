@@ -261,9 +261,21 @@ of the round, but is not stored as an attempt.
 
 If the browser does not let the site write to `localStorage` (storage full, Safari private mode),
 the session keeps working all the same: answers and imports remain in memory and later writes
-retry them together with newer progress from other tabs. `/progreso` warns that this volatile
-progress will be lost on reload and links to the JSON export. If storage is blocked entirely and
-cannot even be read, the progress starts empty on every visit, but the site does not go blank.
+retry them together with newer progress from other tabs. Unsaved answers are queued one by one,
+not as a snapshot: every read of the storage (a later answer, an import, another tab saving)
+replays each of them, in order, on the latest stored progress, so an exercise answered in both
+tabs keeps the answers of both and each one counts once however many retries or storage events
+come first. An unsaved answer older than the stored practice date of its exercise counts on that
+date instead, so the attempt never goes back in time and its due date still matches its box.
+Each unsaved answer gets a key, listed in the `includes` of its attempt as soon as it adds to
+its counters; if an import replaces that attempt, the key goes with the answer it no longer
+holds. A JSON export taken meanwhile carries those keys; if another tab restores that backup and saves it, this tab skips the answers the
+stored attempt already includes, so each counts once. The keys are dropped once this tab saves.
+Unsaved imports are still merged by attempt as described below. A successful write empties the
+queue and clears the warning; a reset, here or in another tab, discards it. `/progreso` warns
+that this volatile progress will be lost on reload and links to the JSON export. If storage is
+blocked entirely and cannot even be read, the progress starts empty on every visit, but the site
+does not go blank.
 
 On import, the file is merged with the progress of this browser by id: the most recently
 practised attempt is kept and, if the dates tie, the one with more answers. Importing the same
