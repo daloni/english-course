@@ -31,6 +31,12 @@ export interface Attempt {
   /** ISO dates (YYYY-MM-DD): when it was practised and when it is due for review. */
   last: string
   due: string
+  /**
+   * Answers another tab could not save yet when it exported its progress, already counted
+   * here: that tab skips them when it replays its queue on this attempt, so restoring its backup
+   * elsewhere does not count them twice. Absent in most attempts and in older backups.
+   */
+  includes?: string[]
 }
 
 /** What is stored, indexed by id: a plain object so it is JSON as is. */
@@ -65,8 +71,21 @@ export function review(attempt: Attempt | undefined, id: string, correct: boolea
     hits: (attempt?.hits ?? 0) + (correct ? 1 : 0),
     misses: (attempt?.misses ?? 0) + (correct ? 0 : 1),
     last: on,
-    due: addDays(on, boxDelays[box])
+    due: addDays(on, boxDelays[box]),
+    // The counters keep those answers, so the attempt keeps saying it has them.
+    ...(attempt?.includes ? { includes: attempt.includes } : {})
   }
+}
+
+/**
+ * Applies one answer given `on` a date to whatever attempt is stored now, which may already
+ * hold answers saved later by another tab. It adds exactly one hit or one miss. The practice
+ * date never goes backwards: an answer older than the stored `last` is reviewed as if given on
+ * that `last`, so it counts without promoting twice that day (a miss still sends it back to
+ * box 1) and `due` stays the delay of its box after `last`, as `parse` requires.
+ */
+export function replayAnswer(attempt: Attempt | undefined, id: string, correct: boolean, on: string): Attempt {
+  return review(attempt, id, correct, attempt && on < attempt.last ? attempt.last : on)
 }
 
 /** Due for review: its date has arrived. ISO dates compare as plain text. */
@@ -151,6 +170,8 @@ function isAttempt(value: unknown): value is Attempt {
     && isDate(attempt.last) && isDate(attempt.due)
     // `review()` schedules the next review exactly from the box delay.
     && attempt.due === addDays(attempt.last, boxDelays[attempt.box])
+    && (attempt.includes === undefined || (Array.isArray(attempt.includes)
+      && attempt.includes.every(key => typeof key === 'string' && key !== '')))
 }
 
 /** Combines progress without adding answer counters from the same attempt twice. */
