@@ -242,7 +242,12 @@ does not carry them.
 
 The queue of `/repaso` is frozen when the session starts, so it does not shrink as you answer;
 when it ends, **Otra ronda** snapshots it again and starts another one with what was missed,
-without reloading the page. If nothing is left pending, the button does not show.
+without reloading the page. If nothing is left pending, the button does not show. A clip can fall
+due during a round that had none (missed in another tab, for instance), so **Otra ronda** also
+downloads the clips the new round needs before taking its snapshot, with the same loading, error,
+**Reintentar** and **Seguir sin los clips** states as opening the page: a failed download takes no
+round and leaves the clip due with its attempt untouched. Once you have chosen **Seguir sin los
+clips**, **Otra ronda** keeps to the written exercises and does not try the download again.
 While no round is running the queue stays live: if `/repaso` opened with nothing due and an
 exercise falls due later (at midnight, or answered in another tab), the empty message gives way to
 **Empezar el repaso**, which starts a round the same way as opening the page, clip download,
