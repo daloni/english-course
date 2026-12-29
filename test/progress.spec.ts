@@ -1792,13 +1792,14 @@ describe('practising', () => {
     const exercise = clip.exercises[0]!
     const id = clipItemId(clip, exercise)
     let importer: ReturnType<typeof vi.spyOn>
+    let real: (typeof lazyClipFiles)[string]
 
     beforeEach(() => {
       forgetClips()
       forgetClipItems()
 
       const [first] = Object.keys(lazyClipFiles)
-      const real = lazyClipFiles[first!]!
+      real = lazyClipFiles[first!]!
 
       importer = vi.spyOn(lazyClipFiles, first!)
         .mockImplementationOnce(() => Promise.reject(new Error('Failed to fetch dynamically imported module')))
@@ -1921,6 +1922,7 @@ describe('practising', () => {
       await button(page, 'Otra ronda (quedan 1)')!.trigger('click')
       await flushPromises()
 
+      expect(importer).toHaveBeenCalledTimes(1)
       expect(page.text()).not.toContain('No se han podido cargar los clips')
       expect(page.text()).toContain('Ejercicio 1 de 1')
       await miss()
@@ -1935,6 +1937,109 @@ describe('practising', () => {
       expect(page.text()).not.toContain('para después')
       expect(load()[sentenceId]!.misses).toBe(3)
       expect(load()[id]).toEqual(clipAttempt)
+    })
+
+    describe('when a clip falls due during a round without any', () => {
+      const sentence = exercisesOf('present-simple')[0]!
+      const sentenceId = frasesItemId(sentence)
+      const clipAttempt = review(undefined, id, false, today)
+      const button = (page: Awaited<ReturnType<typeof mountSuspended>>, label: string) =>
+        page.findAll('button').find(candidate => candidate.text().includes(label))
+      const current = (page: Awaited<ReturnType<typeof mountSuspended>>) => (page.vm as unknown as { item?: Item }).item
+      const player = (page: Awaited<ReturnType<typeof mountSuspended>>) => page.findComponent({ name: 'ClipPlayer' })
+
+      /**
+       * Opens /repaso with only a sentence due, misses the clip in "another tab" while the round
+       * runs, then ends the round on the sentence and asks for another one.
+       */
+      async function finishWrittenRound() {
+        localStorage.removeItem(unavailableKey)
+        const sentenceAttempt = review(undefined, sentenceId, false, today)
+        save({ [sentenceId]: sentenceAttempt })
+
+        const page = await mountSuspended(Repaso, { global: { stubs: { ClipPlayer: true } } })
+        onTestFinished(() => page.unmount())
+        await flushPromises()
+
+        expect(page.text()).toContain('Ejercicio 1 de 1')
+        expect(current(page)!.id).toBe(sentenceId)
+        expect(importer).not.toHaveBeenCalled()
+
+        save({ [sentenceId]: sentenceAttempt, [id]: clipAttempt })
+        window.dispatchEvent(new StorageEvent('storage', { key: storageKey, newValue: localStorage.getItem(storageKey), storageArea: localStorage }))
+        await flushPromises()
+
+        await page.find('input').setValue('nope')
+        await page.find('form').trigger('submit')
+        await flushPromises()
+        await page.find('form').trigger('submit')
+        await flushPromises()
+
+        expect(page.text()).toContain('Repaso terminado: 0 de 1')
+        await button(page, 'Otra ronda (quedan 2)')!.trigger('click')
+        await flushPromises()
+
+        return page
+      }
+
+      /** The clip is asked with its content: prompt, solution and player, not the light index. */
+      async function expectPlayableClip(page: Awaited<ReturnType<typeof mountSuspended>>) {
+        await vi.waitFor(() => expect(current(page)?.id).toBe(id))
+
+        // The round still takes first what this visit has not asked: the clip, not the sentence.
+        expect(page.text()).toContain('Ejercicio 1 de 1')
+        expect(current(page)!.prompt).toBe(exercise.prompt)
+        expect(current(page)!.solution).toBe(exercise.solution)
+        expect(current(page)!.clip?.videoId).toBe(clip.videoId)
+        expect(page.text()).toContain(exercise.prompt)
+        expect(player(page).exists()).toBe(true)
+        expect(player(page).props('videoId')).toBe(clip.videoId)
+        expect(load()[id]).toEqual(clipAttempt)
+      }
+
+      it('downloads it before the next round', async () => {
+        importer.mockReset().mockImplementation(real)
+
+        const page = await finishWrittenRound()
+
+        await expectPlayableClip(page)
+        expect(importer).toHaveBeenCalledTimes(1)
+        expect(page.text()).not.toContain('No se han podido cargar los clips')
+      })
+
+      it('shows the error over the finished round, takes no round and loads the clip on retry', async () => {
+        const page = await finishWrittenRound()
+
+        expect(importer).toHaveBeenCalledTimes(1)
+        expect(page.text()).toContain('No se han podido cargar los clips')
+        expect(page.text()).not.toContain('Repaso terminado')
+        expect(page.text()).toContain('Seguir sin los clips')
+        expect(player(page).exists()).toBe(false)
+        // A failed download is not an answer: the clip stays due with the attempt it had.
+        expect(load()[id]).toEqual(clipAttempt)
+        expect(isDue(load()[id]!)).toBe(true)
+
+        await retry(page).trigger('click')
+
+        await expectPlayableClip(page)
+        expect(importer).toHaveBeenCalledTimes(2)
+      })
+
+      it('goes on with the written exercises left when the download fails', async () => {
+        const page = await finishWrittenRound()
+
+        expect(page.text()).toContain('No se han podido cargar los clips')
+
+        await button(page, 'Seguir sin los clips')!.trigger('click')
+        await flushPromises()
+
+        expect(page.text()).toContain('Ejercicio 1 de 1')
+        expect(page.text()).toContain('1 ejercicio de clips para después')
+        expect(current(page)!.id).toBe(sentenceId)
+        expect(player(page).exists()).toBe(false)
+        expect(importer).toHaveBeenCalledTimes(1)
+        expect(load()[id]).toEqual(clipAttempt)
+      })
     })
   })
 

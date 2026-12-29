@@ -57,8 +57,9 @@ const prompt = 'text-2xl font-medium leading-snug text-highlighted sm:text-3xl'
 const asked = new Set<string>()
 
 /**
- * Another round: the queue is snapshotted again, taking first what has not been asked yet.
- * Once everything has been covered, whatever is still pending starts a new lap.
+ * Takes the round's snapshot: what has not been asked yet comes first, and once everything has
+ * been covered, whatever is still pending starts a new lap. It never downloads anything, so it
+ * runs only once the due clips are loaded or set aside: start() and nextRound() see to that.
  */
 function restart() {
   let fresh = queue.value.filter(item => !asked.has(item.id))
@@ -80,9 +81,13 @@ function restart() {
   results.value = []
 }
 
-/** Clips are lazy: a session with any due clip needs them downloaded before it starts. */
+/**
+ * Clips are lazy: a round with any due clip needs them downloaded before its snapshot, or the
+ * clip would come from the light index with no prompt, solution or player. A failed download
+ * takes no round and records nothing: the error offers to retry or to go on without the clips.
+ */
 async function start() {
-  if (pending.value.some(item => item.kind === 'clips')) {
+  if (queue.value.some(item => item.kind === 'clips')) {
     await load()
   }
 
@@ -98,6 +103,17 @@ onMounted(start)
  */
 function startPending() {
   deferred.value = false
+  return start()
+}
+
+/**
+ * "Otra ronda": a clip can fall due during a round without any, from another tab or a reset
+ * date, so the next round goes through the same download. Once the learner has chosen to go on
+ * without the clips, the next written round starts straight away and downloads nothing.
+ */
+function nextRound() {
+  if (deferred.value) return restart()
+
   return start()
 }
 
@@ -335,7 +351,7 @@ useSeo({
                 v-if="queue.length > 0"
                 :label="`Otra ronda (quedan ${queue.length})`"
                 icon="i-lucide-rotate-ccw"
-                @click="restart"
+                @click="nextRound"
               />
 
               <UButton
