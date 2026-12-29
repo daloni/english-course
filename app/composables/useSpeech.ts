@@ -1,6 +1,9 @@
 // The two halves of the Web Speech API behind one composable: SpeechSynthesis to hear the
 // sentence and SpeechRecognition to repeat it. Recognition only exists in Chrome and Edge,
 // so `canListen` is false everywhere else and the page keeps working as listen only.
+// Only one of the two runs at a time: the microphone would pick up the model sentence from the
+// speakers and grade it as the learner's repetition. The guards read the refs synchronously, so
+// two clicks handled before the page re-renders cannot start both either.
 
 /** Accents offered for both speaking and listening. */
 export const accents = [
@@ -82,7 +85,7 @@ export function useSpeech() {
   })
 
   function speak(sentence: string) {
-    if (!canSpeak.value) {
+    if (!canSpeak.value || listening.value) {
       return
     }
 
@@ -129,7 +132,7 @@ export function useSpeech() {
   function listen() {
     const Recognizer = recognitionCtor()
 
-    if (!Recognizer) {
+    if (!Recognizer || speaking.value) {
       return
     }
 
