@@ -201,7 +201,9 @@ not travel in the export: it is a fact about the video.
 The YouTube connection is delayed until the learner presses **Reproducir**. Before that action the
 player only explains that playback connects to YouTube; this avoids contacting the external service
 when the clip is not going to be watched. Once activated, all players on the page share the same API
-load.
+load. The player applies the current exercise's video and time window once the iframe is ready.
+Advancing to a different video during startup replaces the pending iframe and ignores its late
+events. Once ready, the iframe is reused for later clips.
 
 ## Markdown of the content
 
