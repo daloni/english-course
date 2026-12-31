@@ -1,4 +1,5 @@
 import { isPlayable, loadUnavailable, unavailable } from '../utils/unavailable'
+import type { ClearResult } from '../utils/progress'
 
 // There is a single progress for the whole site: a module ref filled from localStorage as
 // soon as the browser mounts the first page that uses it. On the server it is empty, so
@@ -303,10 +304,25 @@ export function useProgress() {
     }
   }
 
-  /** Empties the progress of this browser, tabs included: the storage event does the rest. */
-  function reset() {
-    forget()
-    clear()
+  /**
+   * Empties the progress of this browser, tabs included: the storage event does the rest. The
+   * session only forgets what the browser really deleted: if it refuses to remove the progress,
+   * the attempts, the unsaved answers and the warning stay, since all of them would come back on
+   * reload, and imports already reading are not cancelled; if it refuses to remove the hidden
+   * clips, they stay hidden. The caller reports the result and can try again.
+   */
+  function reset(): ClearResult {
+    const result = clear()
+
+    if (result.progress) {
+      forget()
+    }
+
+    if (result.unavailable) {
+      unavailable.value = []
+    }
+
+    return result
   }
 
   return {

@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import type { Clip } from './content'
+import { removeStored } from './storage'
 
 // Videos that no longer play: deleted, made private or with embedding turned off. The player
 // finds out only when it tries, so what it learns is kept here instead of asking again on every
@@ -33,19 +34,20 @@ export function saveUnavailable(videoIds: string[]) {
   }
 }
 
+/**
+ * Deletes the device-only list from storage and says whether that worked: only a browser that
+ * refuses the removal while the list can still be read makes it fail, and then the hidden clips
+ * return on the next visit.
+ */
+export function removeUnavailable(): boolean {
+  return removeStored(unavailableKey)
+}
+
 /** Makes every clip playable again and removes the device-only list. */
 export function clearUnavailable() {
   unavailable.value = []
-
-  try {
-    if (typeof localStorage === 'undefined') {
-      return
-    }
-
-    localStorage.removeItem(unavailableKey)
-  } catch {
-    // Storage blocked: the in-memory list is still restored for this session.
-  }
+  // Storage blocked: the in-memory list is still restored for this session.
+  removeUnavailable()
 }
 
 export const isPlayable = (clip: Pick<Clip, 'videoId'> | string) =>

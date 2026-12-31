@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { clearUnavailable, unavailable } from '../utils/unavailable'
+import type { ClearResult } from '../utils/progress'
 
 // What has been practised in this browser: what is mastered, what is missed and what is due
 // for review today.
@@ -44,16 +45,59 @@ async function onImport(event: Event) {
   input.value = ''
 }
 
+// What a reset the browser refused could not delete, shown in the dialog that stays open.
+const resetFailure = ref('')
+
+/**
+ * Says which part of the reset was refused and which one went through, if any. The hidden clips
+ * are only mentioned if there were any before the reset: with none, there was nothing to recover.
+ */
+function resetFailureMessage({ progress, unavailable: clipsCleared }: ClearResult, hadHidden: boolean) {
+  const retry = 'el navegador lo ha impedido. Puedes volver a intentarlo.'
+
+  if (progress) {
+    return `Se ha borrado el progreso, pero no se han podido recuperar los clips ocultos: ${retry}`
+  }
+
+  if (!hadHidden) {
+    return `No se ha podido borrar el progreso guardado: ${retry}`
+  }
+
+  return clipsCleared
+    ? 'No se ha podido borrar el progreso guardado: el navegador lo ha impedido. Los clips ocultos sí se han recuperado. Puedes volver a intentarlo.'
+    : `No se ha podido borrar el progreso guardado ni recuperar los clips ocultos: ${retry}`
+}
+
 function onReset() {
   resetModalOpen.value = true
 }
 
+// A new attempt starts without the result of the previous one.
+watch(resetModalOpen, (open) => {
+  if (open) {
+    resetFailure.value = ''
+  }
+})
+
 function confirmReset(close: () => void) {
-  reset()
-  // An earlier "Importados…" would describe progress that no longer exists.
-  importMessage.value = ''
-  error.value = ''
-  close()
+  // Read before the reset, which empties the list when its key goes.
+  const hadHidden = unavailable.value.length > 0
+  const result = reset()
+
+  if (result.progress) {
+    // An earlier "Importados…" would describe progress that no longer exists.
+    importMessage.value = ''
+    error.value = ''
+  }
+
+  if (result.progress && result.unavailable) {
+    resetFailure.value = ''
+    close()
+  } else {
+    // The dialog stays open with focus on "Sí, reiniciar", which retries: a key already
+    // deleted is not there any more, so deleting it again succeeds.
+    resetFailure.value = resetFailureMessage(result, hadHidden)
+  }
 }
 
 // The failed clips only get a prompt once their content is downloaded. Whatever brings them in
@@ -379,6 +423,19 @@ useSeo({
                   :disabled="attempts.length === 0 && unavailable.length === 0"
                   @click="onReset"
                 />
+
+                <template
+                  v-if="resetFailure"
+                  #body
+                >
+                  <p
+                    id="reiniciar-progreso-error"
+                    role="alert"
+                    class="text-sm text-error"
+                  >
+                    {{ resetFailure }}
+                  </p>
+                </template>
 
                 <template #footer="{ close }">
                   <UButton

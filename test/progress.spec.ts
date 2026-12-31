@@ -25,6 +25,7 @@ import {
   parse,
   pickRound,
   readingItemId,
+  removeProgress,
   replayAnswer,
   review,
   save,
@@ -37,7 +38,7 @@ import {
 import { clipFiles as lazyClipFiles, forgetClips } from '../app/utils/clips'
 import { clips } from './fixtures/clips'
 import { relabelled } from './fixtures/relabelled'
-import { clearUnavailable, loadUnavailable, saveUnavailable, unavailableKey } from '../app/utils/unavailable'
+import { clearUnavailable, loadUnavailable, removeUnavailable, saveUnavailable, unavailable, unavailableKey } from '../app/utils/unavailable'
 
 const today = '2026-08-14'
 
@@ -468,6 +469,59 @@ describe('load and save', () => {
     expect(load()).toEqual({})
     expect(getItem).toHaveBeenCalled()
   })
+
+  it('reports each key that clear deletes, an absent one included', () => {
+    save({ x: review(undefined, 'x', true, today) })
+    saveUnavailable(['video-id'])
+
+    expect(clear()).toEqual({ progress: true, unavailable: true })
+    expect(localStorage.getItem(storageKey)).toBeNull()
+    expect(localStorage.getItem(unavailableKey)).toBeNull()
+
+    // Nothing stored any more: deleting it again is a success, not an error.
+    expect(clear()).toEqual({ progress: true, unavailable: true })
+    expect(removeProgress()).toBe(true)
+    expect(removeUnavailable()).toBe(true)
+  })
+
+  it.each([storageKey, unavailableKey])('reports the key the browser refuses to delete (%s) and still deletes the other', (refused) => {
+    const attempt = review(undefined, 'x', true, today)
+
+    save({ x: attempt })
+    saveUnavailable(['video-id'])
+    refuseToRemove(refused)
+    onTestFinished(() => clearUnavailable())
+
+    expect(clear()).toEqual({ progress: refused !== storageKey, unavailable: refused !== unavailableKey })
+    expect(removeProgress()).toBe(refused !== storageKey)
+    expect(removeUnavailable()).toBe(refused !== unavailableKey)
+    expect(load()).toEqual(refused === storageKey ? { x: attempt } : {})
+    expect(localStorage.getItem(unavailableKey)).toBe(refused === unavailableKey ? '["video-id"]' : null)
+  })
+
+  // Site storage blocked: reading throws as well, so nothing stored can come back on reload.
+  it('counts a removal as done when the storage cannot even be read', () => {
+    save({ x: review(undefined, 'x', true, today) })
+    saveUnavailable(['video-id'])
+    blockStorage()
+
+    expect(clear()).toEqual({ progress: true, unavailable: true })
+    expect(load()).toEqual({})
+    expect(loadUnavailable()).toEqual([])
+  })
+
+  // The "Recuperar clips ocultos" button: the clips come back for this session all the same.
+  it('restores the hidden clips in memory even when their key cannot be deleted', () => {
+    saveUnavailable(['video-id'])
+    unavailable.value = ['video-id']
+    refuseToRemove(unavailableKey)
+    onTestFinished(() => clearUnavailable())
+
+    clearUnavailable()
+
+    expect(unavailable.value).toEqual([])
+    expect(loadUnavailable()).toEqual(['video-id'])
+  })
 })
 
 /**
@@ -482,6 +536,47 @@ function refuseToStore() {
   onTestFinished(() => setItem.mockRestore())
 
   return setItem
+}
+
+/**
+ * A browser that refuses to delete one key: removeItem throws for it and works for the rest. It is
+ * undone when the test ends, and the returned spy can undo it sooner to retry.
+ */
+function refuseToRemove(key: string) {
+  const original = localStorage.removeItem.bind(localStorage)
+  // On the instance, as the other storage stubs: the test DOM does not route it through Storage.prototype.
+  const removeItem = vi.spyOn(localStorage, 'removeItem').mockImplementation((removed) => {
+    if (removed === key) {
+      throw new DOMException('the storage of this site is blocked', 'SecurityError')
+    }
+
+    original(removed)
+  })
+
+  onTestFinished(() => removeItem.mockRestore())
+
+  return removeItem
+}
+
+/**
+ * Site storage blocked entirely (Chrome or Safari with cookies off): every access throws a
+ * SecurityError, reads included. It is undone when the test ends, and the returned function can
+ * undo it sooner.
+ */
+function blockStorage() {
+  const blocked = () => {
+    throw new DOMException('the storage of this site is blocked', 'SecurityError')
+  }
+  const spies = [
+    vi.spyOn(localStorage, 'getItem').mockImplementation(blocked),
+    vi.spyOn(localStorage, 'setItem').mockImplementation(blocked),
+    vi.spyOn(localStorage, 'removeItem').mockImplementation(blocked)
+  ]
+  const restore = () => spies.forEach(spy => spy.mockRestore())
+
+  onTestFinished(restore)
+
+  return restore
 }
 
 async function progressSession() {
@@ -1134,6 +1229,276 @@ describe('an import overlapping a reset', () => {
     expect(page.text()).toContain(`0 de ${items().length} ejercicios practicados`)
     expect(page.find<HTMLInputElement>('input[type="file"]').element.value).toBe('')
     expect(load()).toEqual({})
+  })
+
+  describe('when the browser refuses to delete part of the reset', () => {
+    const stored = items()[0]!.id
+    const answered = items()[1]!.id
+    const warningText = 'El progreso solo se conserva en esta sesión'
+    const hiddenText = '1 clip oculto porque el vídeo no se pudo reproducir'
+    const alert = (page: VueWrapper) => page.find('[role="alert"]')
+
+    beforeEach(() => {
+      saveUnavailable(['video-id'])
+      onTestFinished(() => clearUnavailable())
+    })
+
+    /** "Sí, reiniciar" again, in the dialog the failure left open. */
+    async function retryReset(page: VueWrapper) {
+      await page.findAll('button').find(button => button.text().trim() === 'Sí, reiniciar')!.trigger('click')
+      await flushPromises()
+    }
+
+    /** A fresh visit: whatever this one forgot or kept must match what the storage holds. */
+    async function reopenProgress() {
+      const page = await mountSuspended(Progreso)
+      onTestFinished(() => page.unmount())
+      await flushPromises()
+
+      return page
+    }
+
+    it('keeps the progress, the unsaved answers and the warning when the progress cannot be deleted', async () => {
+      const attempt = review(undefined, stored, false, today)
+
+      save({ [stored]: attempt })
+
+      const layout = await mountSuspended(DefaultLayout)
+      onTestFinished(() => layout.unmount())
+      const page = await reopenProgress()
+      const session = await progressSession()
+      const setItem = refuseToStore()
+
+      // An answer that only lives in memory, waiting for a write to get through.
+      session.record(answered, true)
+      await flushPromises()
+      expect(layout.text()).toContain(warningText)
+      expect(page.text()).toContain(`2 de ${items().length} ejercicios practicados`)
+
+      const removeItem = refuseToRemove(storageKey)
+
+      await confirmReset(page)
+
+      expect(alert(page).text()).toBe('No se ha podido borrar el progreso guardado: el navegador lo ha impedido. Los clips ocultos sí se han recuperado. Puedes volver a intentarlo.')
+      expect(page.text()).toContain('¿Reiniciar progreso?')
+      expect(page.text()).toContain(`2 de ${items().length} ejercicios practicados`)
+      expect(session.attemptOf(answered)).toMatchObject({ hits: 1, misses: 0 })
+      expect(session.persistenceFailed.value).toBe(true)
+      expect(layout.text()).toContain(warningText)
+      expect(load()).toEqual({ [stored]: attempt })
+      // The other key did go: its clips are back here and on reload.
+      expect(page.text()).not.toContain(hiddenText)
+      expect(unavailable.value).toEqual([])
+      expect(localStorage.getItem(unavailableKey)).toBeNull()
+
+      // The queued answer is still there: the first write that gets through stores it.
+      setItem.mockRestore()
+      session.record(stored, true)
+      expect(load()[answered]).toMatchObject({ hits: 1, misses: 0 })
+      expect(session.persistenceFailed.value).toBe(false)
+
+      removeItem.mockRestore()
+      await retryReset(page)
+
+      expect(alert(page).exists()).toBe(false)
+      expect(page.text()).not.toContain('¿Reiniciar progreso?')
+      expect(page.text()).toContain(`0 de ${items().length} ejercicios practicados`)
+      expect(load()).toEqual({})
+      expect(session.attempts.value).toEqual([])
+      expect(layout.text()).not.toContain(warningText)
+
+      const reloaded = await reopenProgress()
+
+      expect(reloaded.text()).toContain(`0 de ${items().length} ejercicios practicados`)
+      expect(reloaded.text()).not.toContain('clip oculto')
+    })
+
+    it('keeps the warning while the unsaved answers survive a refused reset and clears it on retry', async () => {
+      const page = await openProgress()
+      const layout = await mountSuspended(DefaultLayout)
+      onTestFinished(() => layout.unmount())
+      const session = await progressSession()
+
+      refuseToStore()
+      session.record(answered, false)
+      await flushPromises()
+
+      const removeItem = refuseToRemove(storageKey)
+
+      await confirmReset(page)
+
+      expect(session.persistenceFailed.value).toBe(true)
+      expect(layout.text()).toContain(warningText)
+      expect(session.attemptOf(answered)).toMatchObject({ hits: 0, misses: 1 })
+      expect(load()).toEqual({ x: attempt })
+
+      // Storage comes back for deleting only: the reset discards the answers it could not save.
+      removeItem.mockRestore()
+      await retryReset(page)
+
+      expect(alert(page).exists()).toBe(false)
+      expect(session.persistenceFailed.value).toBe(false)
+      expect(layout.text()).not.toContain(warningText)
+      expect(session.attemptOf(answered)).toBeUndefined()
+      expect(load()).toEqual({})
+    })
+
+    it('says the progress went but the hidden clips stay when their key cannot be deleted', async () => {
+      const page = await openProgress()
+      const removeItem = refuseToRemove(unavailableKey)
+
+      expect(page.text()).toContain(hiddenText)
+
+      await confirmReset(page)
+
+      expect(alert(page).text()).toBe('Se ha borrado el progreso, pero no se han podido recuperar los clips ocultos: el navegador lo ha impedido. Puedes volver a intentarlo.')
+      expect(page.text()).toContain(`0 de ${items().length} ejercicios practicados`)
+      expect(load()).toEqual({})
+      // Still hidden, as they will be on reload, and the reset can still be reached.
+      expect(page.text()).toContain(hiddenText)
+      expect(unavailable.value).toEqual(['video-id'])
+      expect(loadUnavailable()).toEqual(['video-id'])
+      expect(page.findAll('button').find(button => button.text().trim() === 'Reiniciar')!.attributes('disabled')).toBeUndefined()
+
+      // Closing and reopening the dialog starts over without the old message.
+      await page.findAll('button').find(button => button.text().trim() === 'Cancelar')!.trigger('click')
+      await flushPromises()
+      await page.findAll('button').find(button => button.text().trim() === 'Reiniciar')!.trigger('click')
+      await flushPromises()
+      expect(page.text()).toContain('¿Reiniciar progreso?')
+      expect(alert(page).exists()).toBe(false)
+
+      removeItem.mockRestore()
+      await retryReset(page)
+
+      expect(alert(page).exists()).toBe(false)
+      expect(page.text()).not.toContain('¿Reiniciar progreso?')
+      expect(page.text()).not.toContain('clip oculto')
+      expect(unavailable.value).toEqual([])
+      expect(localStorage.getItem(unavailableKey)).toBeNull()
+      expect(load()).toEqual({})
+
+      const reloaded = await reopenProgress()
+
+      expect(reloaded.text()).toContain(`0 de ${items().length} ejercicios practicados`)
+      expect(reloaded.text()).not.toContain('clip oculto')
+    })
+
+    it('says nothing was deleted when the browser refuses both keys', async () => {
+      const page = await openProgress()
+      const removeItem = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => {
+        throw new DOMException('the storage of this site is blocked', 'SecurityError')
+      })
+
+      onTestFinished(() => removeItem.mockRestore())
+      await confirmReset(page)
+
+      expect(alert(page).text()).toBe('No se ha podido borrar el progreso guardado ni recuperar los clips ocultos: el navegador lo ha impedido. Puedes volver a intentarlo.')
+      expect(load()).toEqual({ x: attempt })
+      expect(loadUnavailable()).toEqual(['video-id'])
+      expect(unavailable.value).toEqual(['video-id'])
+      expect(page.text()).toContain(hiddenText)
+
+      removeItem.mockRestore()
+      await retryReset(page)
+
+      expect(alert(page).exists()).toBe(false)
+      expect(load()).toEqual({})
+      expect(loadUnavailable()).toEqual([])
+    })
+
+    it('leaves the hidden clips out of the message when there were none', async () => {
+      clearUnavailable()
+
+      const page = await openProgress()
+
+      refuseToRemove(storageKey)
+      await confirmReset(page)
+
+      expect(alert(page).text()).toBe('No se ha podido borrar el progreso guardado: el navegador lo ha impedido. Puedes volver a intentarlo.')
+    })
+
+    it('leaves the hidden clips out of the message when there were none and both keys are refused', async () => {
+      clearUnavailable()
+      // An empty list still stored: its removal fails too, but no clip was hidden.
+      localStorage.setItem(unavailableKey, '[]')
+
+      const page = await openProgress()
+      const removeItem = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => {
+        throw new DOMException('the storage of this site is blocked', 'SecurityError')
+      })
+
+      onTestFinished(() => removeItem.mockRestore())
+      await confirmReset(page)
+
+      expect(alert(page).text()).toBe('No se ha podido borrar el progreso guardado: el navegador lo ha impedido. Puedes volver a intentarlo.')
+    })
+
+    // Nothing can be read back, so there is nothing to keep: the reset wipes the session.
+    it('clears the session, the unsaved answers and the warning when the storage is blocked entirely', async () => {
+      const page = await openProgress()
+      const layout = await mountSuspended(DefaultLayout)
+      onTestFinished(() => layout.unmount())
+      const session = await progressSession()
+
+      blockStorage()
+      session.record(answered, true)
+      await flushPromises()
+      expect(session.persistenceFailed.value).toBe(true)
+      expect(layout.text()).toContain(warningText)
+      expect(page.text()).toContain(hiddenText)
+
+      await confirmReset(page)
+
+      expect(alert(page).exists()).toBe(false)
+      expect(page.text()).not.toContain('¿Reiniciar progreso?')
+      expect(page.text()).toContain(`0 de ${items().length} ejercicios practicados`)
+      expect(page.text()).not.toContain('clip oculto')
+      expect(session.attempts.value).toEqual([])
+      expect(session.attemptOf(answered)).toBeUndefined()
+      expect(session.persistenceFailed.value).toBe(false)
+      expect(layout.text()).not.toContain(warningText)
+      expect(unavailable.value).toEqual([])
+    })
+
+    // The generation only moves when the progress is really gone.
+    it('lets an import finish across a reset that could not delete the progress', async () => {
+      // Something stored that the refused removal leaves readable.
+      const kept = review(undefined, 'y', true, today)
+
+      save({ y: kept })
+      const session = await progressSession()
+      const { file, finishRead } = deferredFile({ x: attempt })
+      const result = session.importFile(file)
+      const removeItem = refuseToRemove(storageKey)
+
+      expect(session.reset()).toEqual({ progress: false, unavailable: true })
+      removeItem.mockRestore()
+      finishRead()
+
+      await expect(result).resolves.toEqual({ status: 'imported', imported: 1, added: 1 })
+      expect(load()).toEqual({ x: attempt, y: kept })
+    })
+
+    it('still cancels an import started before a refused reset once the retry deletes the progress', async () => {
+      const page = await openProgress()
+      const { file, finishRead } = deferredFile({ y: review(undefined, 'y', true, today) })
+      const removeItem = refuseToRemove(storageKey)
+
+      await selectFile(page, file)
+      await confirmReset(page)
+      expect(alert(page).exists()).toBe(true)
+
+      removeItem.mockRestore()
+      await retryReset(page)
+      finishRead()
+      await flushPromises()
+
+      expect(alert(page).exists()).toBe(false)
+      expect(page.find('#importar-progreso-message').text())
+        .toBe('Importación cancelada: se ha borrado el progreso mientras se leía el fichero')
+      expect(load()).toEqual({})
+    })
   })
 })
 
