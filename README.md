@@ -279,6 +279,18 @@ that this volatile progress will be lost on reload and links to the JSON export.
 blocked entirely and cannot even be read, the progress starts empty on every visit, but the site
 does not go blank.
 
+The browser can also refuse to delete. A reset removes `ingles:progress` and
+`ingles:clips-unavailable` one at a time and checks each removal. A key that is already gone counts
+as deleted, and so does one the browser refuses to remove but cannot read either (storage blocked
+entirely): nothing will come back on reload, so the reset goes through as usual. The page only forgets what was really deleted. If the progress key stays, the
+attempts, the unsaved answers and the "solo se conserva en esta sesión" warning stay visible, as
+they would come back on reload, and imports that were already being read are not cancelled. If the
+list of hidden clips stays, those clips stay hidden. The confirmation dialog then stays open with
+an alert saying what was deleted and what was not (the hidden clips are only mentioned
+if there were any), and **Sí, reiniciar** tries again. Once the
+progress is deleted, imports started before that reset are cancelled as usual. **Recuperar clips
+ocultos** still shows the clips again for the session even if their key cannot be deleted.
+
 On import, the file is merged with the progress of this browser by id: the most recently
 practised attempt is kept and, if the dates tie, the one with more answers. Importing the same
 file twice does not add the counters up. Attempts the site itself could not have exported are

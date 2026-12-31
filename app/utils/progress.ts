@@ -3,7 +3,8 @@
 import { thirdPerson } from './check'
 import clipIndex from '../../content/clip-index.json'
 import { exercises, forms, readings, tenses, verbs, type Clip, type Exercise, type Example, type Question, type Reading, type Tense, type Verb } from './content'
-import { clearUnavailable } from './unavailable'
+import { removeStored } from './storage'
+import { removeUnavailable } from './unavailable'
 
 export const storageKey = 'ingles:progress'
 
@@ -270,22 +271,28 @@ export function save(progress: Progress): boolean {
   }
 }
 
+/** Deletes the stored progress and says whether that worked, as `removeUnavailable` does. */
+export function removeProgress(): boolean {
+  return removeStored(storageKey)
+}
+
+/** Which keys a reset managed to delete: each one can be refused on its own. */
+export interface ClearResult {
+  progress: boolean
+  unavailable: boolean
+}
+
 /**
  * Wipes the stored progress and unavailable clips: both keys disappear instead of being left as
- * empty objects, so a reset reads back as "nothing stored".
+ * empty objects, so a reset reads back as "nothing stored". It only touches the storage, and it
+ * tries both keys even if the browser refuses the first: the caller updates whatever it keeps in
+ * memory for the keys that are really gone.
  */
-export function clear() {
-  clearUnavailable()
+export function clear(): ClearResult {
+  const progress = removeProgress()
+  const unavailable = removeUnavailable()
 
-  try {
-    if (typeof localStorage === 'undefined') {
-      return
-    }
-
-    localStorage.removeItem(storageKey)
-  } catch {
-    // Storage blocked: there was nothing to remove that this browser would have stored.
-  }
+  return { progress, unavailable }
 }
 
 export const itemKinds = ['frases', 'verbos', 'reading', 'clips', 'speaking'] as const
