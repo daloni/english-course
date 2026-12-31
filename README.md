@@ -167,6 +167,8 @@ are answered and corrected without a mouse (Enter submits the form, which correc
 moves on afterwards) and the focus is always visible. The fields and the audio buttons carry
 their label, the correction is announced in an `aria-live` region, and the English texts are
 marked with `lang="en"` so the screen reader does not read them in Spanish.
+On `/clips` the level and channel filters are walked with the arrow keys without the focus leaving
+the group, and the new result count is announced from a `role="status"` region.
 
 ## Speaking
 
