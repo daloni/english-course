@@ -20,7 +20,6 @@ const channelItems = computed(() => [
 
 const pageSize = 30
 const visibleCount = ref(pageSize)
-const resultsSummary = ref<HTMLElement>()
 
 const shown = computed(() => playable.value.filter(clip =>
   (level.value === 'all' || clip.level === level.value)
@@ -28,10 +27,10 @@ const shown = computed(() => playable.value.filter(clip =>
 
 const visibleClips = computed(() => shown.value.slice(0, visibleCount.value))
 
-watch([level, channel], async () => {
+// The focus stays on the radio the learner is moving through: the status below announces the
+// new count by itself, and taking the focus away would break the arrow keys of the group.
+watch([level, channel], () => {
   visibleCount.value = pageSize
-  await nextTick()
-  resultsSummary.value?.focus()
 })
 
 /** The tenses a clip drills, for its badges. An expression gap drills none. */
@@ -94,9 +93,8 @@ const tensesOf = (clip: Clip) => [...new Set(clip.exercises
         />
 
         <p
-          ref="resultsSummary"
           role="status"
-          tabindex="-1"
+          aria-live="polite"
           class="mb-6 text-muted"
         >
           Mostrando {{ visibleClips.length }} de {{ shown.length }} clips

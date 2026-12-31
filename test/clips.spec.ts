@@ -196,6 +196,36 @@ describe('the review queue', () => {
 })
 
 describe('/clips', () => {
+  type Page = Awaited<ReturnType<typeof mountSuspended>>
+
+  const radioGroup = (page: Page, legend: string) =>
+    page.findAll('[role="radiogroup"]').find(group => group.find('legend').text() === legend)!
+
+  const radio = (page: Page, legend: string, value: string) =>
+    radioGroup(page, legend).findAll('[role="radio"]').find(radio => radio.attributes('value') === value)!
+
+  const checkedValue = (page: Page, legend: string) =>
+    radioGroup(page, legend).find('[role="radio"][aria-checked="true"]').attributes('value')
+
+  const loadMore = (page: Page) => page.findAll('button').find(button => button.text() === 'Mostrar más')!
+
+  const mostCommon = (values: string[]) =>
+    values.reduce((best, value, _i, all) =>
+      all.filter(other => other === value).length > all.filter(other => other === best).length ? value : best)
+
+  /**
+   * One press of a key on the focused element, as the browser sends it. The roving focus of
+   * Reka moves on keydown, and the radio it lands on checks itself in a `setTimeout` only while
+   * an arrow key is held, so the timer has to run before the keyup.
+   */
+  async function press(key: string) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+    await flushPromises()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }))
+    await flushPromises()
+  }
+
   it('excludes unavailable clips from the catalogue count and cards', async () => {
     const hiddenVideo = clips[0]!.videoId
     const available = clips.filter(clip => clip.videoId !== hiddenVideo)
@@ -226,8 +256,6 @@ describe('/clips', () => {
     const page = await mountSuspended(ClipsIndex)
     onTestFinished(() => page.unmount())
     await flushPromises()
-    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
-    onTestFinished(() => focus.mockRestore())
 
     await page.findAll('[role="radio"]').find(radio => radio.attributes('value') === level)!.trigger('click')
     await flushPromises()
@@ -239,38 +267,133 @@ describe('/clips', () => {
     expect(page.text()).toContain(`Mostrando ${Math.min(30, matching.length)} de ${matching.length} clips`)
     expect(cards.every((card, i) => card.text().includes(matching[i]!.text))).toBe(true)
 
+    // The count is announced by the live region; it is not a place the focus goes to.
     const status = page.find('[role="status"]')
-    expect(status.attributes('tabindex')).toBe('-1')
-    expect(focus.mock.instances.at(-1)).toBe(status.element)
+    expect(status.attributes('aria-live')).toBe('polite')
+    expect(status.attributes('tabindex')).toBeUndefined()
+  })
+
+  it('moves through both filters with the arrow keys without leaving the group', async () => {
+    const page = await mountSuspended(ClipsIndex, { attachTo: document.body })
+    onTestFinished(() => page.unmount())
+    await flushPromises()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    onTestFinished(() => focus.mockRestore())
+    const status = page.find('[role="status"]')
+
+    for (const legend of ['Nivel', 'Canal']) {
+      const group = radioGroup(page, legend)
+      const values = group.findAll('[role="radio"]').map(radio => radio.attributes('value'))
+
+      ;(group.find('[role="radio"][aria-checked="true"]').element as HTMLElement).focus()
+
+      for (let i = 1; i <= 3; i++) {
+        await press('ArrowRight')
+
+        const active = document.activeElement!
+        expect(group.element.contains(active), `${legend}: el foco sale del grupo`).toBe(true)
+        expect(active.getAttribute('value')).toBe(values[i])
+        expect(active.getAttribute('aria-checked')).toBe('true')
+
+        const level = checkedValue(page, 'Nivel')
+        const channel = checkedValue(page, 'Canal')
+        const matching = clips.filter(clip => (level === 'all' || clip.level === level)
+          && (channel === 'all' || clip.channel === channel))
+
+        expect(status.text()).toBe(`Mostrando ${Math.min(30, matching.length)} de ${matching.length} clips`)
+        expect(page.findAll('[data-testid="clip-card"]')).toHaveLength(Math.min(30, matching.length))
+      }
+    }
+
+    expect(focus.mock.instances).not.toContain(status.element)
+    expect(document.activeElement).not.toBe(status.element)
   })
 
   it('loads another batch without duplicating cards and resets after filtering', async () => {
     const page = await mountSuspended(ClipsIndex)
     onTestFinished(() => page.unmount())
     await flushPromises()
-    const loadMore = () => page.findAll('button').find(button => button.text() === 'Mostrar más')!
 
-    await loadMore().trigger('click')
+    await loadMore(page).trigger('click')
     await flushPromises()
 
     expect(page.findAll('[data-testid="clip-card"]')).toHaveLength(60)
     expect(page.text()).toContain(`Mostrando 60 de ${clips.length} clips`)
 
-    const level = clips[0]!.level
-    await page.findAll('[role="radio"]').find(radio => radio.attributes('value') === level)!.trigger('click')
+    // The level and, within it, the channel with the most clips, so both have a second batch.
+    const level = mostCommon(clips.map(clip => clip.level))
+    await radio(page, 'Nivel', level).trigger('click')
     await flushPromises()
 
     const matching = clips.filter(clip => clip.level === level)
-    expect(page.findAll('[data-testid="clip-card"]')).toHaveLength(Math.min(30, matching.length))
-    expect(page.text()).toContain(`Mostrando ${Math.min(30, matching.length)} de ${matching.length} clips`)
+    expect(matching.length).toBeGreaterThan(30)
+    expect(page.findAll('[data-testid="clip-card"]')).toHaveLength(30)
+    expect(page.text()).toContain(`Mostrando 30 de ${matching.length} clips`)
 
-    const channel = clips[0]!.channel
-    await page.findAll('[role="radio"]').find(radio => radio.attributes('value') === channel)!.trigger('click')
+    await loadMore(page).trigger('click')
+    await flushPromises()
+    expect(page.findAll('[data-testid="clip-card"]')).toHaveLength(Math.min(60, matching.length))
+
+    const channel = mostCommon(matching.map(clip => clip.channel))
+    await radio(page, 'Canal', channel).trigger('click')
     await flushPromises()
 
     const matchingChannel = matching.filter(clip => clip.channel === channel)
-    expect(page.findAll('[data-testid="clip-card"]')).toHaveLength(Math.min(30, matchingChannel.length))
+    const cards = page.findAll('[data-testid="clip-card"]')
+    expect(cards).toHaveLength(Math.min(30, matchingChannel.length))
     expect(page.text()).toContain(`Mostrando ${Math.min(30, matchingChannel.length)} de ${matchingChannel.length} clips`)
+    expect(cards.every((card, i) => card.text().includes(matchingChannel[i]!.text))).toBe(true)
+  })
+
+  it('shows the cards of the new filter when two choices have the same count', async () => {
+    // Two channels with the same number of clips, which is the case where the status reads the
+    // same before and after. The content has no such pair beyond 30 clips, so the reset to the
+    // first batch after "Mostrar más" is checked with different counts in the test above; here
+    // the list still has to start over with the cards of the second channel.
+    const counts = Object.entries(Object.groupBy(clips, clip => clip.channel))
+      .map(([channel, list]) => [channel, list!.length] as const)
+      .sort(([, a], [, b]) => b - a)
+    const pair = counts.find(([, count], i) => counts[i + 1]?.[1] === count)
+    expect(pair, 'no hay dos canales con el mismo número de clips').toBeDefined()
+    const [first, count] = pair!
+    const second = counts[counts.indexOf(pair!) + 1]![0]
+
+    const page = await mountSuspended(ClipsIndex)
+    onTestFinished(() => page.unmount())
+    await flushPromises()
+
+    await loadMore(page).trigger('click')
+    await radio(page, 'Canal', first).trigger('click')
+    await flushPromises()
+    const before = page.find('[role="status"]').text()
+
+    await radio(page, 'Canal', second).trigger('click')
+    await flushPromises()
+
+    const matching = clips.filter(clip => clip.channel === second)
+    const cards = page.findAll('[data-testid="clip-card"]')
+
+    expect(page.find('[role="status"]').text()).toBe(before)
+    expect(before).toBe(`Mostrando ${Math.min(30, count)} de ${count} clips`)
+    expect(cards).toHaveLength(Math.min(30, count))
+    expect(cards.every((card, i) => card.text().includes(matching[i]!.text))).toBe(true)
+  })
+
+  it('carries both filters to the practice link', async () => {
+    const { level, channel } = clips[0]!
+    const page = await mountSuspended(ClipsIndex)
+    onTestFinished(() => page.unmount())
+    await flushPromises()
+
+    await radio(page, 'Nivel', level).trigger('click')
+    await radio(page, 'Canal', channel).trigger('click')
+    await flushPromises()
+
+    const link = page.findAll('a').find(anchor => anchor.text() === 'Practicar')!
+    const query = new URL(link.attributes('href')!, 'http://localhost').searchParams
+
+    expect(query.get('nivel')).toBe(level)
+    expect(query.get('canal')).toBe(channel)
   })
 
   // The prerender never mounts: what the first render shows is the HTML /clips ships.
