@@ -17,8 +17,19 @@ export interface YTPlayer {
   unMute: () => void
 }
 
+export interface YTPlayerOptions {
+  videoId: string
+  host: string
+  playerVars: Record<string, number>
+  events: {
+    onReady: (event: { target: YTPlayer }) => void
+    onStateChange: (event: { target: YTPlayer, data: number }) => void
+    onError: (event: { target: YTPlayer, data: number }) => void
+  }
+}
+
 interface YTNamespace {
-  Player: new (el: HTMLElement | string, options: Record<string, unknown>) => YTPlayer
+  Player: new (el: HTMLElement | string, options: YTPlayerOptions) => YTPlayer
   PlayerState: { ENDED: number, PLAYING: number, PAUSED: number, BUFFERING: number, CUED: number }
 }
 

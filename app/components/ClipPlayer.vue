@@ -17,7 +17,6 @@ const goneCodes = new Set([100, 101, 150])
 
 const host = useTemplateRef<HTMLDivElement>('host')
 const toggleButton = useTemplateRef<{ $el: HTMLElement }>('toggleButton')
-const player = shallowRef<YTPlayer | null>(null)
 const started = ref(false)
 // Follows the player's own state events, so the control never claims what the video isn't doing.
 const playing = ref(false)
@@ -25,6 +24,14 @@ const failed = ref(false)
 const loadError = ref(false)
 const loading = ref(false)
 
+interface PlayerSession {
+  player: YTPlayer | null
+  videoId: string
+  ready: boolean
+}
+
+// The same session guards the pending API load and the iframe's callbacks.
+let active: PlayerSession | null = null
 let rafId = 0
 
 const startS = computed(() => props.startMs / 1000)
@@ -38,37 +45,61 @@ const endS = computed(() => props.endMs / 1000)
  * a reload. Polling getCurrentTime() is the only way to get a clean cut, so
  * `end` is passed too but only as a backstop.
  */
-function watchWindow() {
+function watchWindow(p: YTPlayer) {
   cancelAnimationFrame(rafId)
   const tick = () => {
-    const p = player.value
-    if (p) {
-      const t = p.getCurrentTime()
-      if (t >= endS.value) {
-        if (props.loop) {
-          p.seekTo(startS.value, true)
-        } else {
-          p.pauseVideo()
-          rafId = 0
-          return
-        }
+    const t = p.getCurrentTime()
+    if (t >= endS.value) {
+      if (props.loop) {
+        p.seekTo(startS.value, true)
+      } else {
+        p.pauseVideo()
+        rafId = 0
+        return
       }
-      // A seek before the clip (user scrubbing) snaps back to its start.
-      if (t < startS.value - 0.5) p.seekTo(startS.value, true)
     }
+    // A seek before the clip (user scrubbing) snaps back to its start.
+    if (t < startS.value - 0.5) p.seekTo(startS.value, true)
     rafId = requestAnimationFrame(tick)
   }
   rafId = requestAnimationFrame(tick)
 }
 
+function loadClip(session: PlayerSession) {
+  const p = session.player
+  if (!session.ready || !p) return
+
+  cancelAnimationFrame(rafId)
+  session.videoId = props.videoId
+  p.loadVideoById({ videoId: session.videoId, startSeconds: startS.value, endSeconds: endS.value })
+  p.playVideo()
+}
+
+function retirePlayer() {
+  const session = active
+  active = null
+  cancelAnimationFrame(rafId)
+  session?.player?.destroy()
+}
+
 async function mount() {
-  if (!host.value) return
+  const container = host.value
+  if (!container || active) return
+
+  const session: PlayerSession = { player: null, videoId: props.videoId, ready: false }
+  active = session
   loadError.value = false
   loading.value = true
   try {
     const YT = await useYouTubeApi()
-    player.value = new YT.Player(host.value, {
-      videoId: props.videoId,
+    if (active !== session) return
+
+    // YouTube replaces this node with the iframe and removes the iframe on destroy.
+    const node = document.createElement('div')
+    container.appendChild(node)
+    session.videoId = props.videoId
+    session.player = new YT.Player(node, {
+      videoId: session.videoId,
       host: 'https://www.youtube-nocookie.com',
       playerVars: {
         start: Math.floor(startS.value),
@@ -82,31 +113,33 @@ async function mount() {
         iv_load_policy: 3
       },
       events: {
-        onReady: () => {
+        onReady: ({ target }) => {
+          if (active !== session) return
+          session.player = target
+          session.ready = true
           loading.value = false
-          if (started.value) {
-            player.value?.seekTo(startS.value, true)
-            player.value?.playVideo()
-          }
+          if (!failed.value && !loadError.value) loadClip(session)
         },
-        onStateChange: (e: { data: number }) => {
-          if (e.data === YT.PlayerState.PLAYING) {
+        onStateChange: ({ target, data }) => {
+          if (active !== session || !session.ready) return
+          if (data === YT.PlayerState.PLAYING) {
             playing.value = true
-            watchWindow()
-          } else if (e.data !== YT.PlayerState.BUFFERING) {
+            watchWindow(target)
+          } else if (data !== YT.PlayerState.BUFFERING) {
             playing.value = false
             // A paused clip stays put: the loop must not seek it back into motion. ENDED keeps
             // polling, because that is how the `end` backstop gets looped back to the start.
-            if (e.data === YT.PlayerState.PAUSED) cancelAnimationFrame(rafId)
+            if (data === YT.PlayerState.PAUSED) cancelAnimationFrame(rafId)
           }
         },
-        onError: (e: { data: number }) => {
+        onError: ({ data }) => {
+          if (active !== session) return
           loading.value = false
 
           // Only a dead clip leaves the rotation; a transient one just offers a retry.
-          if (goneCodes.has(e.data)) {
+          if (goneCodes.has(data)) {
             failed.value = true
-            emit('unavailable', props.videoId)
+            emit('unavailable', session.videoId)
           } else {
             loadError.value = true
           }
@@ -114,21 +147,24 @@ async function mount() {
       }
     })
   } catch {
-    // The API script itself did not load. Nothing is known about this video, so the
-    // player says so and lets the user try again.
+    if (active !== session) return
+    retirePlayer()
+    container.replaceChildren()
+    // A failure initializing the API or player is retryable.
     loadError.value = true
     loading.value = false
   }
 }
 
-/** After a transient failure: reuse the player if there is one, otherwise load the API again. */
+/** A ready player can retry in place. A startup failure needs a fresh player. */
 function retry() {
-  const p = player.value
-  if (!p) return mount()
+  if (!active?.ready) {
+    retirePlayer()
+    return mount()
+  }
 
   loadError.value = false
-  p.loadVideoById({ videoId: props.videoId, startSeconds: startS.value, endSeconds: endS.value })
-  if (started.value) p.playVideo()
+  loadClip(active)
 }
 
 /** Mobile blocks autoplay without a gesture, so the first tap starts the load and playback. */
@@ -136,26 +172,20 @@ async function play() {
   started.value = true
   // The overlay button this tap came from goes away; focus moves to the control that stays.
   nextTick(() => toggleButton.value?.$el.focus())
-  const p = player.value
-  if (!p) {
-    await mount()
-    return
-  }
-  p.seekTo(startS.value, true)
-  p.playVideo()
+  await mount()
 }
 
 /** YouTube's own controls and keyboard are off, so this is the only way to stop a looping clip. */
 function toggle() {
-  const p = player.value
-  // Before onReady the player has no methods yet; it starts on its own once ready.
-  if (!p || loading.value) return
+  // The iframe can receive playback commands after onReady.
+  const p = active?.ready ? active.player : null
+  if (!p) return
   if (playing.value) p.pauseVideo()
   else p.playVideo()
 }
 
 function replay() {
-  const p = player.value
+  const p = active?.ready ? active.player : null
   if (!p) return
   p.seekTo(startS.value, true)
   p.playVideo()
@@ -163,22 +193,23 @@ function replay() {
 
 defineExpose({ replay })
 
-// Reusing the iframe across cards is much faster than tearing it down, and it
-// keeps the user's single "play" gesture alive for the whole session.
+// Reuse a ready iframe across cards to keep playback on the first play gesture.
 watch(() => [props.videoId, props.startMs, props.endMs], () => {
-  const p = player.value
-  if (!p) return
-  cancelAnimationFrame(rafId)
+  const session = active
+  if (!session?.player) return
+  if (!session.ready && session.videoId === props.videoId) return
+
   failed.value = false
   loadError.value = false
-  p.loadVideoById({ videoId: props.videoId, startSeconds: startS.value, endSeconds: endS.value })
-  if (started.value) p.playVideo()
+  if (!session.ready) {
+    retirePlayer()
+    return mount()
+  }
+
+  loadClip(session)
 })
 
-onBeforeUnmount(() => {
-  cancelAnimationFrame(rafId)
-  player.value?.destroy()
-})
+onBeforeUnmount(retirePlayer)
 </script>
 
 <template>
@@ -186,7 +217,7 @@ onBeforeUnmount(() => {
     <div class="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
       <div
         ref="host"
-        class="size-full"
+        class="size-full [&>iframe]:size-full"
       />
 
       <div
