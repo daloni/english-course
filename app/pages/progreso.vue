@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { clearUnavailable, unavailable } from '../utils/unavailable'
-import type { ClearResult } from '../utils/progress'
+import { clearUnavailable, isPlayable, unavailable } from '../utils/unavailable'
+import type { Attempt, ClearResult, Item } from '../utils/progress'
 
 // What has been practised in this browser: what is mastered, what is missed and what is due
-// for review today.
+// for review today. The due figures count what /repaso can ask, so they add up to its button;
+// due speaking is practised in /speaking, and a clip whose video is hidden is due nowhere.
 const { attempts, today, pending, failed, statsOf, exportFile, importFile, reset } = useProgress()
 const { load, loading: clipsLoading, error: clipsError } = useClips({ load: false })
 
@@ -18,6 +19,19 @@ const byTense = computed(() => tenses
   .filter(row => row.stats.total > 0))
 
 const byKind = computed(() => itemKinds.map(kind => ({ kind, stats: statsOf(itemsOfKind(kind)) })))
+
+/** When a missed item comes back, and where: speaking is practised in /speaking, not in /repaso. */
+function whenDue({ attempt, item }: { attempt: Attempt, item: Item }): { text: string, to?: string } {
+  if (item.kind === 'clips' && !isPlayable(item.id)) {
+    return { text: 'vídeo oculto' }
+  }
+
+  if (!isDue(attempt, today.value)) {
+    return { text: `vuelve el ${attempt.due}` }
+  }
+
+  return item.kind === 'speaking' ? { text: 'toca hoy en Speaking', to: '/speaking' } : { text: 'toca hoy' }
+}
 
 async function onImport(event: Event) {
   const input = event.target as HTMLInputElement
@@ -283,8 +297,17 @@ useSeo({
                 </dt>
                 <dd class="mt-1 text-sm text-muted">
                   {{ row.stats.practiced }} de {{ row.stats.total }} practicados ·
-                  {{ row.stats.hits }} aciertos y {{ row.stats.misses }} fallos ·
-                  {{ row.stats.due }} para repasar
+                  {{ row.stats.hits }} aciertos y {{ row.stats.misses }} fallos<template v-if="row.kind !== 'speaking'">
+                    · {{ row.stats.due }} para repasar
+                  </template><template v-else-if="row.stats.practiceDue > 0">
+                    ·
+                    <ULink
+                      to="/speaking"
+                      class="text-primary"
+                    >
+                      {{ row.stats.practiceDue }} para practicar en Speaking
+                    </ULink>
+                  </template>
                 </dd>
               </div>
             </dl>
@@ -328,7 +351,16 @@ useSeo({
                   </template>
                   {{ failure.attempt.hits }} aciertos y {{ failure.attempt.misses }} fallos ·
                   {{ boxLabels[failure.attempt.box] }} ·
-                  {{ isDue(failure.attempt, today) ? 'toca hoy' : `vuelve el ${failure.attempt.due}` }}
+                  <ULink
+                    v-if="whenDue(failure).to"
+                    :to="whenDue(failure).to"
+                    class="text-primary"
+                  >
+                    {{ whenDue(failure).text }}
+                  </ULink>
+                  <template v-else>
+                    {{ whenDue(failure).text }}
+                  </template>
                 </p>
               </li>
             </ul>

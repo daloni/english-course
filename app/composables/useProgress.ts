@@ -168,8 +168,25 @@ export interface Stats {
   misses: number
   /** In Leitner box 3. */
   mastered: number
-  /** Practised and due for review today. */
+  /**
+   * Practised, due today and askable in /repaso (see `isReviewable`): the same attempts as the
+   * pending queue, so the figures on /progreso add up to the "Repasar hoy" button.
+   */
   due: number
+  /**
+   * Speaking attempts due today. They are practised in /speaking, whose round puts due sentences
+   * first, not in /repaso. A due clip whose video is hidden counts neither here nor in `due`.
+   */
+  practiceDue: number
+}
+
+/**
+ * Whether /repaso can ask the item: speaking needs the Web Speech API instead of a written
+ * exercise, and a clip whose video died has nothing left to play. It reads the reactive list of
+ * hidden videos, so whatever computes with it updates when a clip is hidden or restored.
+ */
+export function isReviewable(item: Item) {
+  return item.kind !== 'speaking' && (item.kind !== 'clips' || isPlayable(item.id))
 }
 
 /** What an import did: merged the file, or gave up because a reset came during the read. */
@@ -222,10 +239,10 @@ export function useProgress() {
   /**
    * What is due for review today, in the order it was first practised, which already mixes
    * the sections. An attempt whose content no longer exists drops out of the queue, and so
-   * does anything /repaso could not ask: speaking needs the Web Speech API instead of a written
-   * exercise, and a clip whose video died has nothing left to play. This is the single source
-   * of truth for "how many reviews are pending" - the badge, the home card, /progreso and the
-   * /repaso session all read it, so none of them can promise a review that does not exist.
+   * does anything /repaso could not ask (`isReviewable`). This is the single source of truth for
+   * "how many reviews are pending" - the badge, the home card, the /progreso button and the
+   * /repaso session all read it, so none of them can promise a review that does not exist; the
+   * `due` of `statsOf` uses the same predicate, so the /progreso tables add up to it.
    */
   const pending = ref<Item[]>([])
 
@@ -234,7 +251,7 @@ export function useProgress() {
       .filter(attempt => isDue(attempt, today.value))
       .map(attempt => itemById(attempt.id))
       .filter((item): item is Item => item !== undefined)
-      .filter(item => item.kind !== 'speaking' && (item.kind !== 'clips' || isPlayable(item.id)))
+      .filter(isReviewable)
   }
 
   watch([progress, itemsVersion, unavailable, today], refreshPending)
@@ -253,6 +270,11 @@ export function useProgress() {
 
   function statsOf(items: Item[]): Stats {
     const done = items.map(item => progress.value[item.id]).filter(attempt => attempt !== undefined)
+    const dueItems = items.filter((item) => {
+      const attempt = progress.value[item.id]
+
+      return attempt !== undefined && isDue(attempt, today.value)
+    })
 
     return {
       total: items.length,
@@ -260,7 +282,8 @@ export function useProgress() {
       hits: done.reduce((sum, attempt) => sum + attempt.hits, 0),
       misses: done.reduce((sum, attempt) => sum + attempt.misses, 0),
       mastered: done.filter(attempt => attempt.box === 3).length,
-      due: done.filter(attempt => isDue(attempt, today.value)).length
+      due: dueItems.filter(isReviewable).length,
+      practiceDue: dueItems.filter(item => item.kind === 'speaking').length
     }
   }
 
@@ -334,6 +357,7 @@ export function useProgress() {
     record,
     attemptOf,
     statsOf,
+    isReviewable,
     exportFile,
     importFile,
     reset

@@ -19,6 +19,9 @@ import {
   isDue,
   items,
   itemById,
+  itemKindLabels,
+  itemKinds,
+  itemsOfKind,
   itemsOfTense,
   load,
   merge,
@@ -2795,7 +2798,19 @@ describe('practising', () => {
     expect(page.text()).not.toContain('Ejercicio 1 de 1')
   })
 
-  it('shows nothing to review on /progreso when only speaking is due', async () => {
+  /** The cells of the /progreso tense row, the last of which is "Para hoy". */
+  const tenseRow = (page: VueWrapper, tenseId: string) =>
+    page.findAll('tbody tr').find(row => row.find('th').text() === tenseById(tenseId)!.name)!
+
+  /** The /progreso card of a section, by its label. */
+  const sectionCard = (page: VueWrapper, label: string) =>
+    page.findAll('dl > div').find(card => card.find('dt').text() === label)!
+
+  /** Every "N para repasar" on the section cards. */
+  const reviewCounts = (page: VueWrapper) =>
+    [...page.text().matchAll(/(\d+) para repasar/g)].map(match => Number(match[1]))
+
+  it('shows nothing to review on /progreso when only speaking is due, and points to /speaking', async () => {
     const tense = tenses[0]!
     const example = tense.examples[0]!
     const id = speakingItemId(tense, example)
@@ -2811,6 +2826,105 @@ describe('practising', () => {
     const link = page.findAll('a').find(a => a.text().includes('Nada que repasar hoy'))
 
     expect(link?.attributes('aria-disabled')).toBe('true')
+    expect(tenseRow(page, tense.id).findAll('td').at(-1)!.text()).toBe('0')
+    expect(reviewCounts(page).every(count => count === 0)).toBe(true)
+
+    const speaking = sectionCard(page, itemKindLabels.speaking)
+
+    expect(speaking.text()).not.toContain('para repasar')
+    expect(speaking.find('a[href="/speaking"]').text()).toBe('1 para practicar en Speaking')
+
+    const failure = page.findAll('li').find(item => item.text().includes(example.en))!
+
+    expect(failure.text()).toContain('toca hoy en Speaking')
+    expect(failure.find('a[href="/speaking"]').exists()).toBe(true)
+  })
+
+  it('does not link to /speaking from /progreso when no speaking is due', async () => {
+    const tense = tenses[0]!
+    const id = speakingItemId(tense, tense.examples[0]!)
+
+    // Hit today: back in two days, so nothing is due now.
+    save({ [id]: review(undefined, id, true, day()) })
+
+    const page = await mountSuspended(Progreso)
+    onTestFinished(() => page.unmount())
+    await flushPromises()
+
+    const speaking = sectionCard(page, itemKindLabels.speaking)
+
+    expect(speaking.text()).toContain('1 de')
+    expect(speaking.text()).not.toContain('para repasar')
+    expect(speaking.find('a[href="/speaking"]').exists()).toBe(false)
+  })
+
+  it('counts no review on /progreso for a due clip whose video is hidden', async () => {
+    // One that drills a tense, so its row in the tense table is there to check.
+    const clip = clips.find(candidate => candidate.exercises[0]!.tenseId)!
+    const exercise = clip.exercises[0]!
+    const id = clipItemId(clip, exercise)
+    const tenseId = exercise.tenseId
+
+    save({ [id]: review(undefined, id, false, today) })
+    saveUnavailable([clip.videoId])
+    onTestFinished(() => clearUnavailable())
+
+    const page = await mountSuspended(Progreso)
+    onTestFinished(() => page.unmount())
+    await flushPromises()
+
+    expect(page.text()).toContain('Nada que repasar hoy')
+    expect(sectionCard(page, itemKindLabels.clips).text()).toContain('0 para repasar')
+    expect(reviewCounts(page).every(count => count === 0)).toBe(true)
+
+    expect(tenseRow(page, tenseId).findAll('td').at(-1)!.text()).toBe('0')
+
+    await vi.waitFor(() => expect(page.text()).toContain(exercise.prompt))
+
+    const failure = page.findAll('li').find(item => item.text().includes(exercise.prompt))!
+
+    expect(failure.text()).not.toContain('toca hoy')
+    expect(failure.text()).toContain('vídeo oculto')
+  })
+
+  it('adds up the /progreso due figures to the "Repasar hoy" button', async () => {
+    const tense = tenses[0]!
+    const [playable, hidden] = [clips[0]!, clips.find(clip => clip.videoId !== clips[0]!.videoId)!]
+    const reading = items().find(item => item.kind === 'reading')!
+    const verb = items().find(item => item.kind === 'verbos')!
+    const ids = [
+      frasesItemId(exercise),
+      verb.id,
+      reading.id,
+      clipItemId(playable, playable.exercises[0]!),
+      clipItemId(hidden, hidden.exercises[0]!),
+      speakingItemId(tense, tense.examples[0]!)
+    ]
+
+    save(Object.fromEntries(ids.map(id => [id, review(undefined, id, false, today)])))
+    saveUnavailable([hidden.videoId])
+    onTestFinished(() => clearUnavailable())
+
+    const session = await progressSession()
+    const page = await mountSuspended(Progreso)
+    onTestFinished(() => page.unmount())
+    await flushPromises()
+
+    const byKind = itemKinds.map(kind => session.statsOf(itemsOfKind(kind)))
+    const due = byKind.reduce((sum, stats) => sum + stats.due, 0)
+
+    // The sentence, the verb, the reading question and the playable clip.
+    expect(session.pending.value).toHaveLength(4)
+    expect(due).toBe(session.pending.value.length)
+    expect(byKind.reduce((sum, stats) => sum + stats.practiceDue, 0)).toBe(1)
+    expect(session.statsOf(items())).toMatchObject({ due: 4, practiceDue: 1 })
+    expect(session.isReviewable(itemById(ids[4]!)!)).toBe(false)
+    expect(session.isReviewable(itemById(ids[5]!)!)).toBe(false)
+    expect(session.isReviewable(itemById(ids[3]!)!)).toBe(true)
+
+    expect(page.text()).toContain('Repasar hoy (4)')
+    expect(reviewCounts(page).reduce((sum, count) => sum + count, 0)).toBe(4)
+    expect(sectionCard(page, itemKindLabels.speaking).find('a[href="/speaking"]').text()).toBe('1 para practicar en Speaking')
   })
 
   it('rejects an empty import without changing saved progress', async () => {
