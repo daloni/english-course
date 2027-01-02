@@ -52,6 +52,16 @@ describe('normalize', () => {
     expect(normalize('\'s')).toBe('\'s')
     expect(normalize('\'d')).toBe('\'d')
   })
+
+  it('writes the US spellings of the content in British English, whole words only', () => {
+    expect(normalize('My neighbor was traveling.')).toBe('my neighbour was travelling')
+    expect(normalize('The neighborhood')).toBe('the neighbourhood')
+    expect(normalize('We traveled')).toBe('we travelled')
+    // Only the listed words change: "travel" and a word that merely contains one stay as typed.
+    expect(normalize('travel')).toBe('travel')
+    expect(normalize('neighborly')).toBe('neighborly')
+    expect(normalize('untraveled')).toBe('untraveled')
+  })
 })
 
 describe('isCorrect', () => {
@@ -105,6 +115,21 @@ describe('isCorrect', () => {
     expect(isCorrect('are they waiting', 'Are / waiting', 2)).toBe(false)
   })
 
+  it('accepts the US spelling of a British solution', () => {
+    expect(isCorrect('traveled', 'travelled')).toBe(true)
+    expect(isCorrect('won\'t have been traveling', 'won\'t have been travelling')).toBe(true)
+    expect(isCorrect(
+      'She will not be traveling all morning tomorrow.',
+      'She will not be travelling all morning tomorrow.'
+    )).toBe(true)
+  })
+
+  it('still rejects a different word next to a US spelling', () => {
+    expect(isCorrect('traveld', 'travelled')).toBe(false)
+    expect(isCorrect('travels', 'travelled')).toBe(false)
+    expect(isCorrect('won\'t have been traveled', 'won\'t have been travelling')).toBe(false)
+  })
+
   it('rejects a wrong or empty answer', () => {
     expect(isCorrect('goed', 'went')).toBe(false)
     expect(isCorrect('', 'went')).toBe(false)
@@ -138,6 +163,16 @@ describe('checkExercise', () => {
     expect(checkExercise('am', exercise!)).toBe(true)
     expect(checkExercise('\'m', exercise!)).toBe(true)
     expect(checkExercise('’m', exercise!)).toBe(true)
+  })
+
+  it('accepts the US spelling in the real exercises, whose solution stays British', () => {
+    const gap = exercises.find(candidate => candidate.id === 'future-perfect-continuous-015')
+    const transform = exercises.find(candidate => candidate.id === 'future-continuous-022')
+
+    expect(gap?.solution).toBe('won\'t have been travelling')
+    expect(transform?.solution).toBe('She will not be travelling all morning tomorrow.')
+    expect(checkExercise('won\'t have been traveling', gap!)).toBe(true)
+    expect(checkExercise('She will not be traveling all morning tomorrow.', transform!)).toBe(true)
   })
 })
 

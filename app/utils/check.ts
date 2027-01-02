@@ -1,5 +1,5 @@
 // Correction of the written answers: what the learner types is compared with the solution
-// after normalizing what is not a mistake (capitals, extra spaces, contractions).
+// after normalizing what is not a mistake (capitals, extra spaces, contractions, US spellings).
 import type { Exercise } from './content'
 
 /**
@@ -21,11 +21,26 @@ const contractions: [RegExp, string][] = [
 ]
 
 /**
+ * US spellings and the British ones the content is written in, the single list of
+ * equivalences for written answers and for /speaking, whose recognizer speaks en-US.
+ * ponytail: only the British spellings of the current examples; a new one in content needs its entry.
+ */
+const spellings: Record<string, string> = {
+  traveling: 'travelling',
+  traveled: 'travelled',
+  neighbor: 'neighbour',
+  neighborhood: 'neighbourhood'
+}
+
+const usSpelling = new RegExp(`\\b(${Object.keys(spellings).join('|')})\\b`, 'g')
+
+/**
  * Lowercase, single spaces, straight apostrophes and contractions written in full.
  * The punctuation is dropped: the final full stop or question mark, and the commas and
  * semicolons inside, so that "Yes, she does" and "Yes she does" are the same answer.
  * Rewriting a sentence is about the auxiliary and the word order, not about the punctuation.
  * The result is trimmed once more after the expansion: a bare "'m" becomes "am", not " am".
+ * Last, whole words in US spelling take the British one, so "traveled" is "travelled".
  */
 export function normalize(answer: string): string {
   const text = answer
@@ -41,6 +56,7 @@ export function normalize(answer: string): string {
     .reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), text)
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(usSpelling, word => spellings[word] ?? word)
 }
 
 /**

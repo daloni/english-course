@@ -18,17 +18,6 @@ const value = (word: string) => units.includes(word) ? units.indexOf(word) : 20 
 const compoundNumber = new RegExp(`\\b(${tens.join('|')}) +(${units.slice(1, 10).join('|')})\\b`, 'g')
 const numberWord = new RegExp(`\\b(${[...units, ...tens].join('|')})\\b`, 'g')
 
-/**
- * The recognizer speaks en-US, the examples are written in British English.
- * ponytail: only the British spellings of the current examples; a new one in content needs its entry.
- */
-const spellings: Record<string, string> = {
-  traveling: 'travelling',
-  traveled: 'travelled',
-  neighbor: 'neighbour',
-  neighborhood: 'neighbourhood'
-}
-
 /** The pronouns whose "'s" can stand for "is" or "has"; a noun + "'s" is left alone, it may be a possessive. */
 const contractedSubjects = new Set(['he', 'she', 'it', 'that', 'there', 'here', 'what', 'who', 'where', 'how'])
 
@@ -66,6 +55,8 @@ const expandContractedS = (tokens: string[]): string[] =>
 /**
  * The words that are worth comparing: no capitals, no punctuation and contractions written
  * in full, because the recognizer writes "I am" where the sentence says "I'm" and back.
+ * The US spellings it writes ("traveling") are already British ("travelling") after
+ * `normalize()`, which applies the same equivalences to written answers.
  * Numbers are digits, because it writes "3" where the sentence says "three"; a possessive
  * apostrophe that ends a word ("two hours' time") goes, because it is not heard.
  *
@@ -85,7 +76,6 @@ export function words(sentence: string): string[] {
     .replace(/\b(\d+) +hundred\b/g, (_, count: string) => String(Number(count) * 100))
     .split(/\s+/)
     .filter(word => word !== '')
-    .map(word => spellings[word] ?? word)
 
   return expandContractedS(tokens)
 }
