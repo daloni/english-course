@@ -323,8 +323,13 @@ open, updating their stats and their review queue. Importing merges the same way
 empties the key: the other tabs are left empty too, and an outdated one does not bring back what
 was wiped.
 
-The speaking does not count towards the progress: its correction is a percentage of words, not a
-hit or a miss.
+Speaking attempts are saved in the progress like any other and drive the `/speaking` round, which
+puts the due sentences first, but they never enter `/repaso`: they need the microphone and their
+correction is a percentage of words, not a written answer. `/progreso` shows them apart, as
+practice pending in `/speaking` with a link to it, not as reviews. A clip whose video is hidden
+stays out of `/repaso` and out of the due figures too, and the list of misses marks it as hidden.
+The due figures of the tense table and the section cards count exactly what `/repaso` can ask,
+so they add up to **Repasar hoy (N)**.
 
 ## Generating content with Claude Code and Codex
 
