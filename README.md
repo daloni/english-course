@@ -170,6 +170,19 @@ marked with `lang="en"` so the screen reader does not read them in Spanish.
 On `/clips` the level and channel filters are walked with the arrow keys without the focus leaving
 the group, and the new result count is announced from a `role="status"` region.
 
+## Correction
+
+Every written answer goes through `isCorrect()` in `app/utils/check.ts`, which compares it with the
+solution after dropping what is not the mistake being practised: capitals, accents, extra spaces,
+the final full stop or question mark, and the commas and semicolons inside. Contractions count as
+written in full, so "don't" and "do not" are the same answer; "'s" and "'d" are left alone, because
+they can stand for two auxiliaries. A solution may list alternatives separated by " / ", and a
+prompt with several `___` takes one answer per gap, in order.
+
+Written answers accept the same US spellings as Speaking — traveled, traveling, neighbor and
+neighborhood — as whole words, while the solution shown and the content stay in British English.
+The list lives in `check.ts`, and a new British spelling in the content needs its entry.
+
 ## Speaking
 
 `/speaking` uses the browser's Web Speech API: it reads the sentence out with `SpeechSynthesis`
@@ -179,7 +192,8 @@ its provider may process it remotely, outside the device. The exact behaviour de
 browser; recognition today only exists in Chrome and Edge and asks for microphone permission. On
 Firefox or Safari the page says so and still lets you listen to the sentences. Playback and the
 microphone never run at the same time, so the model audio from the speakers does not get into the
-repetition.
+repetition. The recognizer writes en-US, so the repetition uses the same spelling equivalences as
+the written answers (see [Correction](#correction)): "neighbor" counts as "neighbour".
 
 ## Clips
 
